@@ -163,6 +163,10 @@ export class Hub extends DurableObject {
       if (p === '/api/login' && req.method === 'POST') return json(await this.login(await req.json()));
       if (p === '/api/upload' && req.method === 'POST') return this.upload(req);
       if (p === '/api/gifs/search') return this.gifSearch(req, url);
+      if (p === '/api/ice') {
+        if (!this.userFromToken((req.headers.get('Authorization') || '').replace(/^Bearer /, ''))) return json({ error: 'Not signed in' }, 401);
+        return json({ iceServers: await this.freshIce() });
+      }
       const fm = p.match(/^\/f\/([A-Za-z0-9_-]+)/);
       if (fm) return this.serveFile(fm[1]);
       return new Response('Not found', { status: 404 });
@@ -175,6 +179,25 @@ export class Hub extends DurableObject {
     const list = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }];
     if (this.env.TURN_URL) list.push({ urls: this.env.TURN_URL.split(','), username: this.env.TURN_USER || '', credential: this.env.TURN_PASS || '' });
     return list;
+  }
+  // Voice/video relay: short-lived Cloudflare TURN credentials (keeps the API token server-side)
+  async freshIce() {
+    const base = this.iceServers();
+    const keyId = this.env.TURN_KEY_ID, tok = this.env.TURN_KEY_API_TOKEN;
+    if (!keyId || !tok) return base;
+    if (this.turnCache && this.turnCache.exp > now()) return [...base, ...this.turnCache.list];
+    try {
+      const r = await fetch(`https://rtc.live.cloudflare.com/v1/turn/keys/${keyId}/credentials/generate-ice-servers`, {
+        method: 'POST', headers: { Authorization: `Bearer ${tok}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ ttl: 86400 }),
+      });
+      if (!r.ok) throw new Error('TURN ' + r.status);
+      const j = await r.json();
+      const list = (Array.isArray(j.iceServers) ? j.iceServers : [j.iceServers]).filter(Boolean).map((s) => ({
+        ...s, urls: (Array.isArray(s.urls) ? s.urls : [s.urls]).filter((u) => !/:53(\?|$)/.test(u)),
+      })).filter((s) => s.urls.length && s.username);
+      this.turnCache = { list, exp: now() + 12 * 3600 * 1000 };
+      return [...base, ...list];
+    } catch (e) { console.error('TURN credentials failed', e); return base; }
   }
   async register(b) {
     const username = clean(b.username, 32).trim().toLowerCase();

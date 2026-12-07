@@ -934,6 +934,7 @@ async function joinVoice(channelId) {
   if (V.channelId === channelId) return renderMain();
   if (V.channelId) leaveVoice(true);
   const c = chan(channelId); if (!c) return;
+  try { const r = await fetch('/api/ice', { headers: { Authorization: 'Bearer ' + token } }); const j = await r.json(); if (j.iceServers?.length) CONFIG.iceServers = j.iceServers; } catch {}
   V.mic = await getMic();
   if (!V.mic) toast('No microphone access — you\'re joining muted. Allow mic access to talk.', 5000);
   else V.mic.getAudioTracks().forEach((t) => { t.enabled = !V.muted; });
@@ -986,7 +987,12 @@ function createPeer(sid, uid) {
     st.onremovetrack = () => renderStage();
     renderStage();
   };
-  pc.onconnectionstatechange = () => { if (pc.connectionState === 'failed') pc.restartIce?.(); };
+  pc.onconnectionstatechange = () => {
+    const st = pc.connectionState;
+    if (st === 'failed') { pc.restartIce?.(); if (!p.warned) { p.warned = true; toast(`Couldn't connect audio/video with ${user(uid).displayName}. Retrying…`, 5000); } }
+    if (st === 'connected') p.warned = false;
+    renderStage();
+  };
   for (const s of localStreams()) for (const t of s.getTracks()) p.senders.set(t.id, pc.addTrack(t, s));
   return p;
 }
@@ -1113,8 +1119,10 @@ function renderStage() {
     } else {
       const p = V.peers.get(v.socketId);
       const cs = v.video && v.camStream && p?.streams.get(v.camStream);
-      tiles.push({ k: v.socketId + ':cam', u, stream: cs || null, cam: true, muted: v.muted, deaf: v.deafened });
-      if (v.screen) tiles.push({ k: v.socketId + ':screen', u, stream: (v.screenStream && p?.streams.get(v.screenStream)) || null, screen: true });
+      const st = p?.pc.connectionState || 'new';
+      const net = st === 'connected' ? null : st === 'failed' || st === 'disconnected' ? { cls: 'bad', txt: 'no connection' } : { cls: 'wait', txt: 'connecting…' };
+      tiles.push({ k: v.socketId + ':cam', u, stream: cs || null, cam: true, muted: v.muted, deaf: v.deafened, net });
+      if (v.screen) tiles.push({ k: v.socketId + ':screen', u, stream: (v.screenStream && p?.streams.get(v.screenStream)) || null, screen: true, net });
     }
   }
   if (V.focus && !tiles.some((t) => t.k === V.focus)) V.focus = null;
@@ -1122,7 +1130,7 @@ function renderStage() {
   tilesEl.classList.toggle('focus', !!V.focus);
   tilesEl.innerHTML = shown.map((t) => `<div class="tile ${t.cam && t.stream ? 'cam' : ''}" data-a="focusTile" data-k="${esc(t.k)}" data-uid="${t.u.id}" title="Click to ${V.focus ? 'show everyone' : 'focus'} · double-click for fullscreen">
     ${t.stream ? `<div data-vid="${esc(t.k)}"></div>` : av(t.u)}
-    <div class="lbl">${t.screen ? '🖥️ ' : ''}${esc(t.u.displayName)}${t.self ? ' (you)' : ''}${t.screen ? '\'s screen' : ''}${t.deaf ? I.headOff : t.muted ? I.micOff : ''}${t.screen && !t.stream ? ' · connecting…' : ''}</div></div>`).join('')
+    <div class="lbl">${t.screen ? '🖥️ ' : ''}${esc(t.u.displayName)}${t.self ? ' (you)' : ''}${t.screen ? '\'s screen' : ''}${t.deaf ? I.headOff : t.muted ? I.micOff : ''}${t.net ? ` <span class="net ${t.net.cls}">${t.net.txt}</span>` : (t.screen && !t.stream ? ' · loading…' : '')}</div></div>`).join('')
     + (V.focus && tiles.length > 1 ? '' : '');
   const live = new Set();
   for (const t of shown) {
