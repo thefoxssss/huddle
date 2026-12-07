@@ -71,7 +71,38 @@ function tone(freqs, dur = 0.12, gap = 0.02, vol = 0.08) {
     }
   } catch {}
 }
-const sfx = { ping: () => tone([880, 1320], 0.09), join: () => tone([523, 784], 0.1), leave: () => tone([784, 523], 0.1), ring: () => tone([660, 880, 660, 880], 0.15, 0.05, 0.1) };
+// Notification sounds: small synthesized tones with layered partials, an echo tail, and their own volume
+const NOTIF_SOUNDS = {
+  chime: { label: 'Chime', notes: [[1046.5, 0], [1568, 0.11]], type: 'sine', decay: 0.9, partials: [1, 2.01, 3.02], pg: [1, 0.25, 0.08] },
+  bubble: { label: 'Bubble pop', notes: [[620, 0], [930, 0.07]], type: 'sine', decay: 0.28, slide: 1.6, partials: [1], pg: [1] },
+  marimba: { label: 'Marimba', notes: [[784, 0], [1046.5, 0.1], [1318.5, 0.2]], type: 'sine', decay: 0.5, partials: [1, 4], pg: [1, 0.35] },
+  sparkle: { label: 'Sparkle', notes: [[1318.5, 0], [1760, 0.06], [2093, 0.12], [2637, 0.18]], type: 'triangle', decay: 0.45, partials: [1], pg: [1] },
+  arcade: { label: 'Arcade', notes: [[988, 0], [1319, 0.08]], type: 'square', decay: 0.16, partials: [1], pg: [0.35] },
+  soft: { label: 'Soft knock', notes: [[523, 0], [659, 0.12]], type: 'sine', decay: 0.35, partials: [1, 2], pg: [1, 0.15] },
+};
+function playNotifSound(kind = prefs.notifSound || 'chime', vol = prefs.notifVol ?? 1) {
+  if (!prefs.sounds || vol <= 0) return;
+  const s = NOTIF_SOUNDS[kind] || NOTIF_SOUNDS.chime;
+  try {
+    actx ||= new (window.AudioContext || window.webkitAudioContext)();
+    if (actx.state === 'suspended') actx.resume();
+    const t0 = actx.currentTime + 0.01;
+    const out = actx.createGain(); out.gain.value = 0.42 * vol;           // much louder than the old ping
+    const echo = actx.createDelay(); echo.delayTime.value = 0.13;           // tiny echo for a "room" feel
+    const fb = actx.createGain(); fb.gain.value = 0.22;
+    out.connect(actx.destination); out.connect(echo); echo.connect(fb); fb.connect(echo); fb.connect(actx.destination);
+    for (const [f, at] of s.notes) s.partials.forEach((p, i) => {
+      const o = actx.createOscillator(), g = actx.createGain();
+      o.type = s.type; const st = t0 + at;
+      o.frequency.setValueAtTime(f * p, st);
+      if (s.slide) o.frequency.exponentialRampToValueAtTime(f * p * s.slide, st + 0.08);
+      g.gain.setValueAtTime(0.0001, st); g.gain.exponentialRampToValueAtTime(s.pg[i], st + 0.008); g.gain.exponentialRampToValueAtTime(0.0001, st + s.decay);
+      o.connect(g).connect(out); o.start(st); o.stop(st + s.decay + 0.05);
+    });
+    setTimeout(() => { try { out.disconnect(); fb.disconnect(); } catch {} }, 2500);
+  } catch {}
+}
+const sfx = { ping: () => playNotifSound(), join: () => tone([523, 784], 0.1), leave: () => tone([784, 523], 0.1), ring: () => tone([660, 880, 660, 880], 0.15, 0.05, 0.1) };
 
 // ---------------- helpers ----------------
 const user = (id) => S.users.get(id) || { id, displayName: 'Unknown', username: 'unknown', color: '#555' };
@@ -197,7 +228,7 @@ function applyLook() {
 let syncT = 0;
 function syncSettings() {
   clearTimeout(syncT);
-  syncT = setTimeout(() => { if (socket?.connected) api('settings:save', { settings: { look: LOOK, prefs: { notifyAll: prefs.notifyAll, sounds: prefs.sounds, noise: prefs.noise, outVol: prefs.outVol, sbVol: prefs.sbVol, shareQ: prefs.shareQ, camQ: prefs.camQ, shareAudio: prefs.shareAudio, keys: prefs.keys, pttOnly: prefs.pttOnly } } }); }, 800);
+  syncT = setTimeout(() => { if (socket?.connected) api('settings:save', { settings: { look: LOOK, prefs: { notifyAll: prefs.notifyAll, sounds: prefs.sounds, noise: prefs.noise, outVol: prefs.outVol, sbVol: prefs.sbVol, notifSound: prefs.notifSound, notifVol: prefs.notifVol, shareQ: prefs.shareQ, camQ: prefs.camQ, shareAudio: prefs.shareAudio, keys: prefs.keys, pttOnly: prefs.pttOnly } } }); }, 800);
 }
 function saveLook() { LS.set('huddle_look', LOOK); applyLook(); syncSettings(); }
 applyLook();
@@ -477,6 +508,214 @@ async function pickAndCrop(opts, then) {
     const cropped = await cropImage(f, opts); if (!cropped) return;
     try { const r = await uploadFile(cropped); await then(r.url); } catch (e) { toast(e.message); }
   });
+}
+
+
+// =====================================================================
+// GIF Maker: captions on images, GIFs and video clips → animated GIF
+// =====================================================================
+const GM_FONTS = { Impact: 'Anton', Bold: 'Inter', Comic: 'Comic Neue', Pixel: 'Press Start 2P', Marker: 'Permanent Marker', Retro: 'Bungee' };
+const GM_FILTERS = { none: 'none', grayscale: 'grayscale(1)', sepia: 'sepia(.9)', deepfry: 'saturate(3.2) contrast(1.9) brightness(1.1)', invert: 'invert(1)', dream: 'saturate(1.6) hue-rotate(-25deg) contrast(1.1)', noir: 'grayscale(1) contrast(1.6)' };
+const GM = { frames: [], i: 0, raf: 0, caps: [], sel: 0, speed: 1, boomerang: false, filter: 'none', outW: 360, srcName: '', busy: false };
+let gifkit = null;
+async function loadGifkit() { gifkit ||= await import('/vendor/gifkit.js'); return gifkit; }
+function gmFontsLoad() {
+  if (document.getElementById('gm-fonts')) return;
+  const l = document.createElement('link'); l.id = 'gm-fonts'; l.rel = 'stylesheet';
+  l.href = 'https://fonts.googleapis.com/css2?family=Anton&family=Comic+Neue:wght@700&family=Press+Start+2P&family=Permanent+Marker&family=Bungee&display=swap';
+  document.head.append(l);
+}
+const newCap = (text, y) => ({ text, x: 0.5, y, size: 0.11, font: 'Impact', color: '#ffffff', stroke: '#000000', upper: true, anim: 'none' });
+
+async function decodeSource(file) {
+  const maxW = 480, out = [];
+  const fit = (w, h) => { const s = Math.min(1, maxW / w); return [Math.round(w * s), Math.round(h * s)]; };
+  if (/gif/i.test(file.type)) {
+    const { parseGIF, decompressFrames } = await loadGifkit();
+    const gif = parseGIF(await file.arrayBuffer());
+    const fr = decompressFrames(gif, true);
+    if (!fr.length) throw new Error('Empty GIF');
+    const W = gif.lsd.width, H = gif.lsd.height;
+    const full = document.createElement('canvas'); full.width = W; full.height = H; const fc = full.getContext('2d');
+    const patch = document.createElement('canvas'); const pc = patch.getContext('2d');
+    const [ow, oh] = fit(W, H);
+    for (const f of fr.slice(0, 150)) {
+      const { width: pw, height: ph, left, top } = f.dims;
+      let restore = null;
+      if (f.disposalType === 3) restore = fc.getImageData(0, 0, W, H);
+      patch.width = pw; patch.height = ph; pc.putImageData(new ImageData(f.patch, pw, ph), 0, 0);
+      fc.drawImage(patch, left, top);
+      const c = document.createElement('canvas'); c.width = ow; c.height = oh; c.getContext('2d').drawImage(full, 0, 0, ow, oh);
+      out.push({ c, d: Math.max(20, f.delay || 100) });
+      if (f.disposalType === 2) fc.clearRect(left, top, pw, ph); else if (restore) fc.putImageData(restore, 0, 0);
+    }
+    return out;
+  }
+  if (/^video\//.test(file.type)) {
+    const v = document.createElement('video'); v.muted = true; v.playsInline = true; v.preload = 'auto';
+    v.src = URL.createObjectURL(file);
+    await new Promise((res, rej) => { v.onloadeddata = res; v.onerror = () => rej(new Error('Couldn\'t read that video')); });
+    const dur = Math.min(v.duration || 3, 6), fps = 12, n = Math.max(1, Math.floor(dur * fps));
+    const [ow, oh] = fit(v.videoWidth, v.videoHeight);
+    for (let k = 0; k < n; k++) {
+      v.currentTime = Math.min(v.duration - 0.01, k / fps);
+      await new Promise((r) => { v.onseeked = r; setTimeout(r, 1500); });
+      const c = document.createElement('canvas'); c.width = ow; c.height = oh; c.getContext('2d').drawImage(v, 0, 0, ow, oh);
+      out.push({ c, d: Math.round(1000 / fps) });
+    }
+    URL.revokeObjectURL(v.src);
+    if ((v.duration || 0) > 6) toast('Used the first 6 seconds of the video');
+    return out;
+  }
+  const bmp = await createImageBitmap(file);
+  const [ow, oh] = fit(bmp.width, bmp.height);
+  const c = document.createElement('canvas'); c.width = ow; c.height = oh; c.getContext('2d').drawImage(bmp, 0, 0, ow, oh);
+  return [{ c, d: 100 }];
+}
+// Still pictures with animated text get turned into a short loop
+function gmTimeline() {
+  let fr = GM.frames;
+  const animated = GM.caps.some((c) => c.anim !== 'none' && c.text.trim());
+  if (fr.length === 1 && animated) fr = Array.from({ length: 16 }, () => ({ c: GM.frames[0].c, d: 70 }));
+  if (GM.boomerang && fr.length > 2) fr = [...fr, ...fr.slice(1, -1).reverse()];
+  return fr;
+}
+function wrapLines(ctx, text, maxW) {
+  const words = text.split(/\s+/); const lines = []; let line = '';
+  for (const w of words) { const t = line ? line + ' ' + w : w; if (ctx.measureText(t).width > maxW && line) { lines.push(line); line = w; } else line = t; }
+  if (line) lines.push(line);
+  return lines;
+}
+function gmDraw(ctx, W, H, frame, k, n, hitBoxes) {
+  ctx.clearRect(0, 0, W, H);
+  ctx.filter = GM_FILTERS[GM.filter] || 'none';
+  ctx.drawImage(frame.c, 0, 0, W, H);
+  ctx.filter = 'none';
+  const t = n > 1 ? k / n : 0;
+  GM.caps.forEach((cap, idx) => {
+    let txt = cap.text; if (!txt.trim()) return;
+    if (cap.upper) txt = txt.toUpperCase();
+    let size = Math.round(cap.size * H), dx = 0, dy = 0, color = cap.color;
+    if (cap.anim === 'pulse') size = Math.round(size * (1 + 0.12 * Math.sin(t * Math.PI * 2)));
+    if (cap.anim === 'shake') { dx = Math.round((Math.sin(k * 2.3) + Math.cos(k * 1.7)) * size * 0.06); dy = Math.round(Math.cos(k * 2.9) * size * 0.06); }
+    if (cap.anim === 'bounce') dy = -Math.abs(Math.sin(t * Math.PI * 2)) * size * 0.35;
+    if (cap.anim === 'rainbow') color = `hsl(${Math.round(t * 360)},95%,60%)`;
+    ctx.font = `${size}px "${GM_FONTS[cap.font] || 'Anton'}", Impact, sans-serif`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
+    const lines = wrapLines(ctx, txt, W * 0.92), lh = size * 1.1;
+    const cx = cap.x * W + dx, cy = cap.y * H + dy - ((lines.length - 1) * lh) / 2;
+    lines.forEach((ln, i) => {
+      if (cap.stroke !== 'none') { ctx.strokeStyle = cap.stroke; ctx.lineWidth = Math.max(2, size / 7); ctx.strokeText(ln, cx, cy + i * lh); }
+      ctx.fillStyle = color; ctx.fillText(ln, cx, cy + i * lh);
+    });
+    if (hitBoxes) { const wMax = Math.max(...lines.map((l) => ctx.measureText(l).width)); hitBoxes.push({ idx, x: cx - wMax / 2, y: cy - lh / 2, w: wMax, h: lines.length * lh }); }
+  });
+}
+function gmPlay() {
+  cancelAnimationFrame(GM.raf);
+  const cv = $('#gmCv'); if (!cv) return;
+  const ctx = cv.getContext('2d'); let k = 0, last = 0;
+  const tick = (ts) => {
+    if (!$('#gmCv')) return;
+    const tl = gmTimeline(); if (!tl.length) return;
+    const fr = tl[k % tl.length];
+    if (ts - last >= fr.d / GM.speed) { last = ts; GM.hits = []; gmDraw(ctx, cv.width, cv.height, fr, k % tl.length, tl.length, GM.hits); k++; }
+    GM.raf = requestAnimationFrame(tick);
+  };
+  GM.raf = requestAnimationFrame(tick);
+}
+function gmCapsHtml() {
+  const c = GM.caps[GM.sel];
+  return `<div class="gmTabs">${GM.caps.map((x, i) => `<button class="chip ${i === GM.sel ? 'on' : ''}" data-a="gmSel" data-i="${i}">${esc(x.text.slice(0, 14) || (i === 0 ? 'Top text' : i === 1 ? 'Bottom text' : 'Text ' + (i + 1)))}</button>`).join('')}<button class="chip" data-a="gmAdd">+ Text</button></div>
+  ${c ? `<label class="field"><span>Caption</span><textarea class="input" id="gmText" rows="2" maxlength="120" placeholder="Type your caption">${esc(c.text)}</textarea></label>
+  <div class="row2"><label class="field"><span>Font</span><select class="input" id="gmFont">${Object.keys(GM_FONTS).map((f) => `<option ${c.font === f ? 'selected' : ''}>${f}</option>`).join('')}</select></label>
+  <label class="field"><span>Animation</span><select class="input" id="gmAnim">${[['none', 'None'], ['shake', 'Shake'], ['pulse', 'Pulse'], ['bounce', 'Bounce'], ['rainbow', 'Rainbow']].map(([k, l]) => `<option value="${k}" ${c.anim === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div>
+  <div class="row2"><label class="field"><span>Size</span><input type="range" id="gmSize" min="0.04" max="0.25" step="0.005" value="${c.size}"></label>
+  <label class="field"><span>Colors</span><div class="copyRow"><input type="color" class="colorIn" id="gmColor" value="${c.color}" title="Text"><input type="color" class="colorIn" id="gmStroke" value="${c.stroke === 'none' ? '#000000' : c.stroke}" title="Outline"><label class="check" style="margin:0"><input type="checkbox" id="gmUpper" ${c.upper ? 'checked' : ''}> CAPS</label></div></label></div>
+  <div class="btnRow"><button class="btn ghost sm" data-a="gmPos" data-y="0.1">⬆ Top</button><button class="btn ghost sm" data-a="gmPos" data-y="0.5">● Middle</button><button class="btn ghost sm" data-a="gmPos" data-y="0.9">⬇ Bottom</button>${GM.caps.length > 1 ? '<button class="btn ghost sm" data-a="gmDel">🗑 Remove</button>' : ''}</div>` : ''}`;
+}
+function gmBindCaps(w) {
+  const c = GM.caps[GM.sel]; if (!c) return;
+  $('#gmText', w).oninput = (e) => { c.text = e.target.value; const chip = $(`.gmTabs [data-i="${GM.sel}"]`, w); if (chip) chip.textContent = c.text.slice(0, 14) || 'Text'; };
+  $('#gmFont', w).onchange = (e) => { c.font = e.target.value; };
+  $('#gmAnim', w).onchange = (e) => { c.anim = e.target.value; };
+  $('#gmSize', w).oninput = (e) => { c.size = +e.target.value; };
+  $('#gmColor', w).oninput = (e) => { c.color = e.target.value; };
+  $('#gmStroke', w).oninput = (e) => { c.stroke = e.target.value; };
+  $('#gmUpper', w).onchange = (e) => { c.upper = e.target.checked; };
+}
+function gmRenderCaps() { const box = $('#gmCaps'); if (!box) return; box.innerHTML = gmCapsHtml(); gmBindCaps(box.closest('.modal')); }
+async function openGifMaker(file) {
+  gmFontsLoad(); closePops();
+  if (!file) return pickFiles('image/*,video/*', false, ([f]) => { if (f) openGifMaker(f); });
+  if (file.size > 40 * 1048576) return toast('That file is too big for the GIF maker (40 MB max)');
+  const w = modal(`<h3>🎬 GIF Maker</h3><p class="sub">Loading ${esc(file.name || 'your file')}…</p>`, 'gmModal');
+  try { GM.frames = await decodeSource(file); } catch (e) { closeModal(); return toast(e.message || 'Couldn\'t open that file'); }
+  try { await document.fonts.load('40px Anton'); } catch {}
+  GM.caps = [newCap('', 0.1), newCap('', 0.9)]; GM.sel = 0; GM.speed = 1; GM.boomerang = false; GM.filter = 'none';
+  GM.srcName = (file.name || 'huddle').replace(/\.[a-z0-9]+$/i, '');
+  const f0 = GM.frames[0].c;
+  const pw = Math.min(460, f0.width), ph = Math.round(pw * f0.height / f0.width);
+  w.querySelector('.modal').innerHTML = `<h3>🎬 GIF Maker</h3><p class="sub">${GM.frames.length > 1 ? `${GM.frames.length} frames` : 'Still image (add an animation to make it move)'} · drag text on the preview to move it</p>
+    <div class="gmGrid"><div class="gmPrev"><canvas id="gmCv" width="${pw}" height="${ph}"></canvas>
+      <div class="row2" style="margin-top:12px"><label class="field"><span>Filter</span><select class="input" id="gmFilter">${Object.keys(GM_FILTERS).map((k) => `<option value="${k}">${k === 'deepfry' ? 'Deep fried' : k[0].toUpperCase() + k.slice(1)}</option>`).join('')}</select></label>
+      <label class="field"><span>Speed <b id="gmSpdV">1×</b></span><input type="range" id="gmSpd" min="0.25" max="3" step="0.25" value="1"></label></div>
+      <div class="copyRow"><label class="check" style="margin:0;flex:1"><input type="checkbox" id="gmBoom"> Boomerang (plays back and forth)</label><select class="input" id="gmOut" style="width:auto"><option value="240">Small</option><option value="360" selected>Medium</option><option value="480">Large</option></select></div>
+    </div><div id="gmCaps" class="gmCaps"></div></div>
+    <div class="gmProg hidden" id="gmProg"><i></i><span>Making your GIF…</span></div>
+    <div class="acts"><button class="btn ghost" data-a="closeModal">Cancel</button><button class="btn ghost" id="gmSave">★ Save to my GIFs</button><button class="btn" id="gmSend">Send GIF</button></div>`;
+  gmRenderCaps();
+  $('#gmFilter', w).onchange = (e) => { GM.filter = e.target.value; };
+  $('#gmSpd', w).oninput = (e) => { GM.speed = +e.target.value; $('#gmSpdV').textContent = e.target.value + '×'; };
+  $('#gmBoom', w).onchange = (e) => { GM.boomerang = e.target.checked; };
+  $('#gmOut', w).onchange = (e) => { GM.outW = +e.target.value; };
+  // drag captions on the preview
+  const cv = $('#gmCv', w); let drag = null;
+  cv.onpointerdown = (e) => {
+    const r = cv.getBoundingClientRect(), x = (e.clientX - r.left) * cv.width / r.width, y = (e.clientY - r.top) * cv.height / r.height;
+    const hit = [...(GM.hits || [])].reverse().find((h) => x >= h.x - 8 && x <= h.x + h.w + 8 && y >= h.y - 8 && y <= h.y + h.h + 8);
+    if (hit) { if (GM.sel !== hit.idx) { GM.sel = hit.idx; gmRenderCaps(); } drag = { idx: hit.idx }; cv.setPointerCapture(e.pointerId); }
+  };
+  cv.onpointermove = (e) => { if (!drag) return; const r = cv.getBoundingClientRect(); const c = GM.caps[drag.idx]; c.x = Math.min(0.98, Math.max(0.02, (e.clientX - r.left) / r.width)); c.y = Math.min(0.98, Math.max(0.02, (e.clientY - r.top) / r.height)); };
+  cv.onpointerup = () => { drag = null; };
+  $('#gmSend', w).onclick = () => gmExport(true);
+  $('#gmSave', w).onclick = () => gmExport(false);
+  w._onClose = () => cancelAnimationFrame(GM.raf);
+  gmPlay();
+  setTimeout(() => $('#gmText')?.focus(), 50);
+}
+async function gmExport(send) {
+  if (GM.busy) return; GM.busy = true;
+  const prog = $('#gmProg'); prog?.classList.remove('hidden');
+  const bar = prog?.querySelector('i');
+  try {
+    const { GIFEncoder, quantize, applyPalette } = await loadGifkit();
+    const tl = gmTimeline(); const f0 = GM.frames[0].c;
+    const W = Math.min(GM.outW, f0.width) & ~1, H = Math.round(W * f0.height / f0.width) & ~1;
+    const c = document.createElement('canvas'); c.width = W; c.height = H; const ctx = c.getContext('2d', { willReadFrequently: true });
+    const enc = GIFEncoder();
+    for (let k = 0; k < tl.length; k++) {
+      gmDraw(ctx, W, H, tl[k], k, tl.length);
+      const { data } = ctx.getImageData(0, 0, W, H);
+      const palette = quantize(data, 256, { format: 'rgb565' });
+      enc.writeFrame(applyPalette(data, palette, 'rgb565'), W, H, { palette, delay: Math.max(20, Math.round(tl[k].d / GM.speed)) });
+      if (bar) bar.style.width = Math.round(((k + 1) / tl.length) * 100) + '%';
+      if (k % 4 === 3) await new Promise((r) => setTimeout(r, 0));
+    }
+    enc.finish();
+    const blob = new Blob([enc.bytes()], { type: 'image/gif' });
+    if (blob.size > (CONFIG.maxFileMb || 25) * 1048576) throw new Error('That GIF came out too big. Try Small size or a shorter clip.');
+    const up = await uploadFile(new File([blob], (GM.srcName || 'huddle') + '-huddle.gif', { type: 'image/gif' }));
+    if (send) {
+      const r = await call('send', { channelId: S.view.channelId, content: '', replyTo: S.reply, attachments: [{ url: up.url, name: 'huddle.gif', mime: 'image/gif', size: blob.size }] });
+      if (!r.error) { S.reply = null; renderComposerExtras(); closeModal(); toast('GIF sent 🎬'); }
+    } else { await call('gif:save', { url: up.url }); toast('Saved to your GIFs ★'); closeModal(); }
+  } catch (e) { toast(e.message || 'Couldn\'t make that GIF'); }
+  GM.busy = false; prog?.classList.add('hidden');
+}
+async function gifMakerFromUrl(url) {
+  if (!safeUrl(url) || !url.startsWith('/f/')) return toast('You can caption GIFs and pictures uploaded to Huddle');
+  try { const r = await fetch(url); const b = await r.blob(); openGifMaker(new File([b], 'huddle', { type: b.type })); } catch { toast('Couldn\'t load that one'); }
 }
 
 // ---------------- auth ----------------
@@ -776,6 +1015,7 @@ function renderMain() {
       <div class="composer" id="composer"><div class="cBox"><div id="cReply"></div><div class="cAtts hidden" id="cAtts"></div>
       <div class="cRow"><button class="iconBtn" data-a="attach" title="Upload files">${I.clip}</button>
       <textarea id="cText" rows="1" placeholder="Message ${c.kind === 'dm' ? '@' + esc(dmOther(c).displayName) : c.kind === 'group' ? esc(chanTitle(c)) : '#' + esc(c.name)}" maxlength="4000"></textarea>
+      <button class="iconBtn" data-a="gifMaker" title="GIF maker: add captions to a picture, GIF or video">🎬</button>
       <button class="iconBtn" data-a="gifPop" title="GIFs"><span class="gifBtn">GIF</span></button>
       <button class="iconBtn" data-a="emojiPop" title="Emoji">${I.smile}</button>
       <button class="iconBtn" data-a="sendMsg" title="Send">${I.send}</button></div></div></div>`;
@@ -915,7 +1155,7 @@ function attHtml(a) {
   const mime = a.mime || '';
   if (mime.startsWith('image/') && mime !== 'image/svg+xml') {
     const saved = S.gifs.some((g) => g.url === a.url);
-    return `<div class="att"><img src="${url}" alt="${esc(a.name)}" loading="lazy" data-a="lightbox" data-src="${url}"><button class="save ${saved ? 'saved' : ''}" data-a="saveGif" data-url="${url}" title="${saved ? 'Saved to your GIFs' : 'Save to your GIF library'}">${saved ? '★ Saved' : '☆ Save'}</button></div>`;
+    return `<div class="att"><img src="${url}" alt="${esc(a.name)}" loading="lazy" data-a="lightbox" data-src="${url}"><button class="save ${saved ? 'saved' : ''}" data-a="saveGif" data-url="${url}" title="${saved ? 'Saved to your GIFs' : 'Save to your GIF library'}">${saved ? '★ Saved' : '☆ Save'}</button>${a.url.startsWith('/f/') ? `<button class="save cap" data-a="captionGif" data-url="${url}" title="Add captions and make a GIF">✏️ Caption</button>` : ''}</div>`;
   }
   if (mime.startsWith('video/')) return `<div class="att"><video src="${url}" controls preload="metadata"></video></div>`;
   if (mime.startsWith('audio/')) return `<div class="att"><audio src="${url}" controls preload="none"></audio></div>`;
@@ -1066,6 +1306,7 @@ function renderGifPop(focus) {
   if (G.view === 'home') {
     const fav = S.gifs[0];
     body = `<div class="gCats">
+      <button class="gCat make" data-a="gifMaker"><span>🎬 Make a GIF</span></button>
       <button class="gCat fav" data-a="gifFavs">${fav ? `<img src="${safeUrl(fav.url)}" alt="">` : ''}<span>★ Favorites${S.gifs.length ? ` · ${S.gifs.length}` : ''}</span></button>
       <button class="gCat" data-a="gifCat" data-q="">${G.cats?.find((c) => c.preview) ? `<img src="${safeUrl(G.cats.find((c) => c.preview).preview)}" alt="">` : ''}<span>📈 Trending GIFs</span></button>
       ${(G.cats || []).map((c) => `<button class="gCat" data-a="gifCat" data-q="${esc(c.term)}">${c.preview ? `<img src="${safeUrl(c.preview)}" loading="lazy" alt="">` : ''}<span>${esc(c.label || c.term)}</span></button>`).join('')}
@@ -1073,7 +1314,7 @@ function renderGifPop(focus) {
   } else if (G.view === 'favs') {
     body = S.gifs.length ? `<div class="gifGrid">${S.gifs.map((g) => gifTile({ ...g, w: 4, h: 3 }, { fav: true })).join('')}</div>`
       : `<div class="gifEmpty"><div style="font-size:34px">⭐</div><b>No favorites yet</b><br>Click the ☆ on any GIF (here or in chat) to keep it. Or <button class="linkBtn" data-a="uploadGif">upload your own</button>.</div>`;
-    body += `<div class="gFoot"><button class="btn ghost sm" data-a="uploadGif">+ Upload a GIF</button></div>`;
+    body += `<div class="gFoot"><button class="btn ghost sm" data-a="gifMaker">🎬 Make a GIF</button><button class="btn ghost sm" data-a="uploadGif">+ Upload a GIF</button></div>`;
   } else {
     body = G.results.length ? `<div class="gifGrid" id="gifGrid">${G.results.map((g) => gifTile(g)).join('')}</div>${G.loading ? '<div class="gifEmpty">Loading more…</div>' : ''}`
       : `<div class="gifEmpty">${G.loading ? 'Searching…' : G.err ? esc(G.err) : `No GIFs found for “${esc(G.q)}”`}</div>`;
@@ -1265,6 +1506,10 @@ async function settingsModal(tab = settingsTab) {
   } else if (tab === 'notif') {
     body = `<label class="check"><input type="checkbox" id="sAll" ${prefs.notifyAll ? 'checked' : ''}> Notify me for every message (not just DMs and @mentions)</label>
       <label class="check"><input type="checkbox" id="sSounds" ${prefs.sounds ? 'checked' : ''}> Play sounds</label>
+      <hr class="s"><h4 class="tabTitle">Notification sound</h4>
+      <div class="soundPick">${Object.entries(NOTIF_SOUNDS).map(([k, v]) => `<button class="chip ${(prefs.notifSound || 'chime') === k ? 'on' : ''}" data-a="notifPick" data-k="${k}">🔔 ${v.label}</button>`).join('')}</div>
+      <label class="field" style="margin-top:14px"><span>Notification volume <b id="nvV">${Math.round((prefs.notifVol ?? 1) * 100)}%</b></span><input type="range" min="0" max="200" step="5" id="sNotifVol" value="${Math.round((prefs.notifVol ?? 1) * 100)}"></label>
+      <p class="muted" style="margin-top:-6px">0% = silent. Above 100% is extra loud.</p>
       <hr class="s"><button class="btn ghost" data-a="testNotif">Send a test notification</button>`;
   } else if (tab === 'app') {
     body = desk ? `<p>You're on the Huddle desktop app ${esc(desk.version || '')}.</p><p style="color:var(--ink2)">Server: <b>${esc(location.host)}</b></p><button class="btn ghost" data-a="changeServer">Change server</button>`
@@ -1292,6 +1537,8 @@ async function settingsModal(tab = settingsTab) {
   } else if (tab === 'notif') {
     $('#sAll', w).onchange = (e) => { prefs.notifyAll = e.target.checked; savePrefs(); };
     $('#sSounds', w).onchange = (e) => { prefs.sounds = e.target.checked; savePrefs(); };
+    const nv = $('#sNotifVol', w); let nvT = 0;
+    nv.oninput = (e) => { prefs.notifVol = e.target.value / 100; $('#nvV').textContent = e.target.value + '%'; savePrefs(); clearTimeout(nvT); nvT = setTimeout(() => playNotifSound(), 120); };
   }
 }
 let micTest = null;
@@ -1403,6 +1650,13 @@ const A = {
   vuserClick: (el, e) => { const uid = +el.dataset.uid; if (uid === S.me.id) return; volPop(uid, e.clientX, e.clientY); },
   volSet: (el) => { const uid = +el.dataset.uid, v = +el.dataset.v; setUserVol(uid, v); for (const r of $$(`[data-vol="${uid}"]`)) r.value = v; for (const b of $$(`[data-volv="${uid}"]`)) b.textContent = v + '%'; renderStage(); },
   replayFx: (el) => runEffect(el.dataset.k),
+  notifPick: (el) => { prefs.notifSound = el.dataset.k; savePrefs(); playNotifSound(el.dataset.k); $$('.soundPick .chip').forEach((x) => x.classList.toggle('on', x === el)); },
+  gifMaker: () => openGifMaker(),
+  gmSel: (el) => { GM.sel = +el.dataset.i; gmRenderCaps(); },
+  gmAdd: () => { GM.caps.push(newCap('', 0.5)); GM.sel = GM.caps.length - 1; gmRenderCaps(); $('#gmText')?.focus(); },
+  gmDel: () => { GM.caps.splice(GM.sel, 1); GM.sel = Math.max(0, GM.sel - 1); gmRenderCaps(); },
+  gmPos: (el) => { const c = GM.caps[GM.sel]; if (c) { c.y = +el.dataset.y; c.x = 0.5; } },
+  captionGif: (el, e) => { e.stopPropagation(); gifMakerFromUrl(el.dataset.url); },
   keyRec: (el) => { recording = el.dataset.k; settingsModal('keys'); },
   keyClear: (el) => { prefs.keys[el.dataset.k] = ''; if (el.dataset.k === 'ptt') { prefs.pttOnly = false; applyPtt(); } savePrefs(); pushDesktopKeys(); settingsModal('keys'); },
   keyReset: () => { prefs.keys = { mute: 'Ctrl+Shift+M', deafen: 'Ctrl+Shift+D', ptt: '', leave: '' }; prefs.pttOnly = false; applyPtt(); savePrefs(); pushDesktopKeys(); settingsModal('keys'); },

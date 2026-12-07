@@ -516,3 +516,31 @@ hr.s{border:0;border-top:1px solid var(--line);margin:18px 0}
 .gFoot{padding:0 10px 10px;display:flex;justify-content:center}
 .gPowered{font-size:11px;color:var(--ink3);text-align:right;padding:4px 10px 6px;border-top:1px solid var(--line)}
 .linkBtn{color:var(--acc);font-weight:700;text-decoration:underline}
+
+/* GIF maker */
+.gmModal{width:min(980px,100%)}
+.gmGrid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px}
+.gmPrev canvas{display:block;width:100%;max-width:460px;margin:0 auto;border-radius:12px;background:repeating-conic-gradient(#1b1b1b 0 25%,#262626 0 50%) 0 0/16px 16px;cursor:move;touch-action:none}
+.gmTabs{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px}
+.gmProg{position:relative;height:34px;border-radius:10px;background:var(--bg3);overflow:hidden;margin-top:14px;display:grid;place-items:center;font-weight:700;font-size:13px}
+.gmProg i{position:absolute;left:0;top:0;bottom:0;width:0;background:var(--acc);opacity:.35;transition:width .15s}
+.gmProg span{position:relative}
+@media(max-width:820px){.gmGrid{grid-template-columns:1fr}}
+.gCat.make{background:linear-gradient(135deg,#ff5468,#faa61a 50%,#3ddc97)}
+.att .save.cap{right:auto;left:6px}
+.gFoot{gap:8px}
+.soundPick{display:flex;flex-wrap:wrap;gap:6px}
+
+/* GIF maker */
+.gmModal{width:min(980px,100%)}
+.gmGrid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px}
+.gmPrev canvas{display:block;width:100%;max-width:460px;margin:0 auto;border-radius:12px;background:repeating-conic-gradient(#1b1b1b 0 25%,#262626 0 50%) 0 0/16px 16px;cursor:move;touch-action:none}
+.gmTabs{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px}
+.gmProg{position:relative;height:34px;border-radius:10px;background:var(--bg3);overflow:hidden;margin-top:14px;display:grid;place-items:center;font-weight:700;font-size:13px}
+.gmProg i{position:absolute;left:0;top:0;bottom:0;width:0;background:var(--acc);opacity:.35;transition:width .15s}
+.gmProg span{position:relative}
+@media(max-width:820px){.gmGrid{grid-template-columns:1fr}}
+.gCat.make{background:linear-gradient(135deg,#ff5468,#faa61a 50%,#3ddc97)}
+.att .save.cap{right:auto;left:6px}
+.gFoot{gap:8px}
+.soundPick{display:flex;flex-wrap:wrap;gap:6px}
