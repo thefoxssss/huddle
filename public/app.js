@@ -1053,7 +1053,8 @@ function openGifPop() {
 }
 function gifTile(g, opts = {}) {
   const saved = S.gifs.some((x) => x.url === g.url);
-  return `<div class="g" data-a="sendGif" data-url="${safeUrl(g.url)}" style="aspect-ratio:${(g.w || 4) / (g.h || 3)}"><img src="${safeUrl(g.preview || g.url)}" loading="lazy" alt="${esc(g.title || 'GIF')}">
+  const blur = typeof g.blur === 'string' && /^data:image\/[a-z]+;base64,[A-Za-z0-9+/=]+$/.test(g.blur) ? `;background:url('${g.blur}') center/cover` : '';
+  return `<div class="g" data-a="sendGif" data-url="${safeUrl(g.url)}" style="aspect-ratio:${(g.w || 4) / (g.h || 3)}${blur}"><img src="${safeUrl(g.preview || g.url)}" loading="lazy" alt="${esc(g.title || 'GIF')}">
     <button class="star ${saved ? 'on' : ''}" data-a="${opts.fav ? 'rmGif' : 'saveGif'}" ${opts.fav ? `data-id="${g.id}"` : `data-url="${safeUrl(g.url)}"`} title="${opts.fav ? 'Remove from favorites' : saved ? 'Remove from favorites' : 'Add to favorites'}">${opts.fav ? '✕' : saved ? '★' : '☆'}</button></div>`;
 }
 function renderGifPop(focus) {
@@ -1067,7 +1068,7 @@ function renderGifPop(focus) {
     body = `<div class="gCats">
       <button class="gCat fav" data-a="gifFavs">${fav ? `<img src="${safeUrl(fav.url)}" alt="">` : ''}<span>★ Favorites${S.gifs.length ? ` · ${S.gifs.length}` : ''}</span></button>
       <button class="gCat" data-a="gifCat" data-q="">${G.cats?.find((c) => c.preview) ? `<img src="${safeUrl(G.cats.find((c) => c.preview).preview)}" alt="">` : ''}<span>📈 Trending GIFs</span></button>
-      ${(G.cats || []).map((c) => `<button class="gCat" data-a="gifCat" data-q="${esc(c.term)}">${c.preview ? `<img src="${safeUrl(c.preview)}" loading="lazy" alt="">` : ''}<span>${esc(c.term)}</span></button>`).join('')}
+      ${(G.cats || []).map((c) => `<button class="gCat" data-a="gifCat" data-q="${esc(c.term)}">${c.preview ? `<img src="${safeUrl(c.preview)}" loading="lazy" alt="">` : ''}<span>${esc(c.label || c.term)}</span></button>`).join('')}
       ${!G.cats ? '<div class="gifEmpty">Loading…</div>' : ''}</div>`;
   } else if (G.view === 'favs') {
     body = S.gifs.length ? `<div class="gifGrid">${S.gifs.map((g) => gifTile({ ...g, w: 4, h: 3 }, { fav: true })).join('')}</div>`
@@ -1088,9 +1089,39 @@ function renderGifPop(focus) {
   const bodyEl = $('#gBody');
   if (bodyEl && G.view === 'results') bodyEl.onscroll = () => { if (bodyEl.scrollTop + bodyEl.clientHeight > bodyEl.scrollHeight - 300) gifMore(); };
 }
+// KLIPY is called directly from the app (their rules), our server only hands out the key
+let gifKey = null;
+async function gifProv() {
+  if (gifKey) return gifKey;
+  try { gifKey = await fetch('/api/gifs/key', { headers: { Authorization: 'Bearer ' + token } }).then((r) => r.json()); } catch { gifKey = { provider: null }; }
+  return gifKey;
+}
+const klipyBase = (k) => `https://api.klipy.com/api/v1/${encodeURIComponent(k.key)}/gifs`;
+const klipyCustomer = () => 'huddle-' + (S?.me?.id || 0);
+function klipyItem(it) {
+  const f = it?.file || {};
+  const full = f.md?.gif || f.hd?.gif || f.sm?.gif || f.md?.webp;
+  const prev = f.sm?.webp || f.sm?.gif || f.xs?.gif || full;
+  if (!full?.url) return null;
+  return { url: full.url, preview: prev?.url || full.url, w: prev?.width || full.width || 200, h: prev?.height || full.height || 150, title: it.title || '', slug: it.slug, blur: it.blur_preview };
+}
 async function gifFetch(q, page) {
+  const k = await gifProv();
+  if (k.provider === 'KLIPY' && k.key) {
+    const qs = new URLSearchParams({ page: String(page), per_page: '24', customer_id: klipyCustomer(), locale: (navigator.language || 'en-US').split('-')[1]?.toLowerCase() || 'us', content_filter: 'medium' });
+    if (q) qs.set('q', q);
+    const r = await fetch(`${klipyBase(k)}/${q ? 'search' : 'trending'}?${qs}`);
+    if (!r.ok) return { results: [], next: false, error: r.status === 429 ? 'GIF search hit its hourly limit — try again soon' : 'GIF search is unavailable right now' };
+    const j = await r.json();
+    return { results: (j?.data?.data || []).map(klipyItem).filter(Boolean), next: !!j?.data?.has_next };
+  }
   const r = await fetch(`/api/gifs/search?q=${encodeURIComponent(q)}&page=${page}`, { headers: { Authorization: 'Bearer ' + token } });
   return r.json();
+}
+async function klipyShare(url) {
+  const g = G.results.find((x) => x.url === url); const k = gifKey;
+  if (!g?.slug || k?.provider !== 'KLIPY') return;
+  try { fetch(`${klipyBase(k)}/share/${encodeURIComponent(g.slug)}?customer_id=${klipyCustomer()}&q=${encodeURIComponent(G.q || '')}`, { method: 'POST' }); } catch {}
 }
 async function gifSearch(q) {
   G.view = 'results'; G.q = q; G.page = 1; G.results = []; G.loading = true; G.err = ''; renderGifPop();
@@ -1105,15 +1136,21 @@ async function gifMore() {
   try {
     const j = await gifFetch(G.q, G.page + 1); if (mine !== G.seq) return;
     G.page++; G.next = !!j.next;
-    const have = new Set(G.results.map((x) => x.url));
-    const add = (j.results || []).filter((x) => !have.has(x.url));
+    const add = j.results || [];
     G.results.push(...add);
     const grid = $('#gifGrid'); if (grid) grid.insertAdjacentHTML('beforeend', add.map((g) => gifTile(g)).join(''));
   } catch {}
   G.loading = false;
 }
 async function loadGifCats() {
-  try { const r = await fetch('/api/gifs/categories', { headers: { Authorization: 'Bearer ' + token } }); G.cats = (await r.json()).categories || []; } catch { G.cats = []; }
+  try {
+    const k = await gifProv();
+    if (k.provider === 'KLIPY' && k.key) {
+      const loc = (navigator.language || 'en-US').replace('-', '_');
+      const j = await fetch(`${klipyBase(k)}/categories?locale=${encodeURIComponent(loc)}`).then((r) => r.json());
+      G.cats = (j?.data?.categories || []).map((c) => ({ term: c.query || c.category, label: c.category, preview: c.preview_url }));
+    } else { const r = await fetch('/api/gifs/categories', { headers: { Authorization: 'Bearer ' + token } }); G.cats = (await r.json()).categories || []; }
+  } catch { G.cats = []; }
   if (G.view === 'home') renderGifPop();
 }
 function pickFiles(accept, multiple, cb) { const i = document.createElement('input'); i.type = 'file'; i.accept = accept; i.multiple = multiple; i.onchange = () => cb([...i.files]); i.click(); }
@@ -1396,7 +1433,7 @@ const A = {
   gifClear: () => { G.view = 'home'; G.q = ''; G.seq++; renderGifPop(true); },
   gifFavs: () => { G.view = 'favs'; renderGifPop(); },
   gifCat: (el) => gifSearch(el.dataset.q || '').then(() => { if (!el.dataset.q) { G.q = ''; const q = $('#gifQ'); if (q) q.placeholder = 'Trending — type to search'; } }),
-  sendGif: (el, e) => { if (e.target.closest('.rm')) return; sendGif(el.dataset.url); },
+  sendGif: (el, e) => { if (e.target.closest('.rm')) return; klipyShare(el.dataset.url); sendGif(el.dataset.url); },
   saveGif: async (el, e) => { e.stopPropagation(); const url = el.dataset.url; const had = S.gifs.find((g) => g.url === url); if (had) { await call('gif:remove', { id: had.id }); toast('Removed from favorites'); } else { await call('gif:save', { url }); toast('Added to favorites ★'); } if (!el.closest('#gifPop')) setTimeout(() => renderMsgs(), 150); },
   rmGif: (el, e) => { e.stopPropagation(); call('gif:remove', { id: +el.dataset.id }); },
   uploadGif: () => pickFiles('image/gif,image/webp,image/png,image/jpeg,video/mp4', true, async (files) => { for (const f of files) { try { const r = await uploadFile(f); await call('gif:save', { url: r.url }); } catch (e) { toast(e.message); } } toast('Added to your GIFs'); }),
