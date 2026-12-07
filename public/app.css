@@ -544,3 +544,23 @@ hr.s{border:0;border-top:1px solid var(--line);margin:18px 0}
 .att .save.cap{right:auto;left:6px}
 .gFoot{gap:8px}
 .soundPick{display:flex;flex-wrap:wrap;gap:6px}
+
+/* Literature Club looks + decorations */
+.looks{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.lookBtn{display:flex;flex-direction:column;align-items:center;gap:4px;padding:10px 6px;border-radius:12px;border:2px solid transparent;background:linear-gradient(135deg,color-mix(in srgb,var(--la) 55%,var(--bg2)),color-mix(in srgb,var(--lb) 45%,var(--bg2)));color:#fff;text-shadow:0 1px 3px #0009}
+.lookBtn i{font-style:normal;font-size:22px}.lookBtn b{font-size:13px}
+.lookBtn:hover,.lookBtn.on{border-color:var(--lc);box-shadow:0 0 12px color-mix(in srgb,var(--lc) 60%,transparent)}
+@media(max-width:560px){.looks{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.deco-petals{box-shadow:0 0 0 2px #ffb7d5}
+.deco-petals::before,.deco-petals::after{content:"🌸";position:absolute;font-size:11px;animation:petalFall 3.2s linear infinite}
+.deco-petals::before{top:-8px;left:-4px}.deco-petals::after{top:-6px;right:-6px;animation-delay:1.6s;font-size:9px}
+@keyframes petalFall{0%{transform:translate(0,0) rotate(0);opacity:0}15%{opacity:1}100%{transform:translate(6px,34px) rotate(200deg);opacity:0}}
+.deco-ink{box-shadow:0 0 0 2px #7b55d9,0 0 10px #5b3cb0}
+.deco-ink::after{content:"🪶";position:absolute;right:-9px;top:-9px;font-size:13px;transform:rotate(18deg);animation:quill 2.6s ease-in-out infinite}
+@keyframes quill{50%{transform:rotate(-8deg) translateY(-2px)}}
+.deco-cupcake{box-shadow:0 0 0 2px #ff8fc4}
+.deco-cupcake::after{content:"🧁";position:absolute;bottom:-6px;right:-8px;font-size:13px;animation:bob 1.8s ease-in-out infinite}
+.deco-cupcake::before{content:"✦";position:absolute;top:-6px;left:0;color:#ff8fc4;font-size:10px;animation:twinkle 1.4s ease-in-out infinite}
+.deco-raincloud{box-shadow:0 0 0 2px #8fd3ff}
+.deco-raincloud::after{content:"☁️";position:absolute;top:-62%;left:50%;transform:translateX(-50%);font-size:min(15px,60%);animation:bob 3s ease-in-out infinite}
+.deco-raincloud::before{content:"☀";position:absolute;bottom:-6px;left:-6px;font-size:11px;color:#ffd84d;animation:twinkle 2s ease-in-out infinite}

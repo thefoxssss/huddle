@@ -197,12 +197,20 @@ const PRESETS = {
   forest: { name: 'Forest', bg0: '#070d09', bg1: '#0c150f', bg2: '#111d15', bg3: '#192b1f', bg4: '#22392a', line: '#1d3224', ink: '#ecf7ee', ink2: '#aec8b4', ink3: '#76917c', acc: '#a3e635' },
   candy: { name: 'Candy', bg0: '#1a0f1c', bg1: '#241428', bg2: '#2d1932', bg3: '#3d2244', bg4: '#4e2c57', line: '#432649', ink: '#fff0fb', ink2: '#e5bfe0', ink3: '#ab86a6', acc: '#ff8fd8' },
   crimson: { name: 'Crimson', bg0: '#0c0506', bg1: '#140809', bg2: '#1b0b0d', bg3: '#2a1114', bg4: '#3a171b', line: '#2f1316', ink: '#ffeaea', ink2: '#d9a9a9', ink3: '#9c6e6e', acc: '#ff3b4f' },
+  club: { name: 'Literature Club', bg0: '#fbe4ee', bg1: '#fff0f6', bg2: '#fffafc', bg3: '#ffe1ee', bg4: '#ffc9df', line: '#f6cfe0', ink: '#3a2430', ink2: '#7a5566', ink3: '#a98394', acc: '#ff6fae' },
   onyx: { name: 'Onyx', bg0: '#000000', bg1: '#000000', bg2: '#000000', bg3: '#170306', bg4: '#26060b', line: '#2b0a10', ink: '#ffffff', ink2: '#c9a7ab', ink3: '#7f5b60', acc: '#ff1a2e' },
   gold: { name: 'Royal', bg0: '#0b0a12', bg1: '#12111d', bg2: '#181726', bg3: '#242238', bg4: '#302d4a', line: '#29273f', ink: '#f6f1e2', ink2: '#cfc5a8', ink3: '#8f876f', acc: '#f5c542' },
 };
 const FONTS = { Inter: 'Inter', 'Space Grotesk': 'Space+Grotesk:wght@400;500;600;700', Nunito: 'Nunito:wght@400;600;700;800', Poppins: 'Poppins:wght@400;500;600;700', 'JetBrains Mono': 'JetBrains+Mono:wght@400;600;700', Outfit: 'Outfit:wght@400;500;600;700', 'Comic Neue': 'Comic+Neue:wght@400;700', 'Press Start 2P': 'Press+Start+2P' };
 const CHAT_BGS = { none: '', aurora: 'radial-gradient(900px 500px at 10% 0%, color-mix(in srgb, var(--acc) 22%, transparent), transparent 60%), radial-gradient(700px 500px at 100% 100%, #6d28d933, transparent 60%)', grid: 'linear-gradient(color-mix(in srgb, var(--ink) 5%, transparent) 1px, transparent 1px) 0 0/28px 28px, linear-gradient(90deg, color-mix(in srgb, var(--ink) 5%, transparent) 1px, transparent 1px) 0 0/28px 28px', stars: 'radial-gradient(1.5px 1.5px at 20px 30px, #fff8, transparent), radial-gradient(1px 1px at 120px 80px, #fff6, transparent), radial-gradient(1.5px 1.5px at 200px 160px, #fff7, transparent), radial-gradient(1px 1px at 60px 200px, #fff5, transparent) 0 0/240px 240px', dusk: 'linear-gradient(180deg, color-mix(in srgb, var(--acc) 14%, transparent), transparent 55%)' };
-const DECOS = [['', 'None'], ['neon', 'Neon ring'], ['rainbow', 'Rainbow'], ['fire', 'Fire'], ['frost', 'Frost'], ['sparkle', 'Sparkles'], ['orbit', 'Orbit'], ['glitch', 'Glitch'], ['crown', 'Crown'], ['hearts', 'Hearts'], ['halo', 'Halo'], ['pulse', 'Pulse']];
+const DECOS = [['', 'None'], ['neon', 'Neon ring'], ['rainbow', 'Rainbow'], ['fire', 'Fire'], ['frost', 'Frost'], ['sparkle', 'Sparkles'], ['orbit', 'Orbit'], ['glitch', 'Glitch'], ['crown', 'Crown'], ['hearts', 'Hearts'], ['halo', 'Halo'], ['pulse', 'Pulse'], ['petals', 'Cherry blossoms'], ['ink', 'Ink & quill'], ['cupcake', 'Cupcakes'], ['raincloud', 'Raincloud']];
+// One-click profile looks inspired by the Doki Doki Literature Club members (colors + effects only, no character art)
+const PROFILE_LOOKS = [
+  { k: 'monika', label: 'Monika', icon: '🖋️', color: '#3fbf7f', theme: { a: '#2f9e6a', b: '#f3e9d2', nameStyle: 'glow' }, decoration: 'glitch', status: '🖋️ Club president', bio: 'President of the Literature Club. Always happy to read whatever you write. ♪' },
+  { k: 'sayori', label: 'Sayori', icon: '☀️', color: '#6cc4ff', theme: { a: '#6cc4ff', b: '#ff9fb2', nameStyle: 'gradient' }, decoration: 'raincloud', status: '☀️ Vice president', bio: 'Vice president, morning person (sometimes), professional cookie eater. Let\'s all have fun today!' },
+  { k: 'natsuki', label: 'Natsuki', icon: '🧁', color: '#ff5fa2', theme: { a: '#ff5fa2', b: '#ffd6e8', nameStyle: 'gradient' }, decoration: 'cupcake', status: '🧁 Baking something', bio: 'Manga is literature. Don\'t argue. Yes, I made the cupcakes.' },
+  { k: 'yuri', label: 'Yuri', icon: '🍵', color: '#a27bff', theme: { a: '#7b55d9', b: '#1e1033', nameStyle: 'glow' }, decoration: 'ink', status: '📖 Reading', bio: 'Fond of fantasy, horror and a good cup of tea. Currently lost in a very long book.' },
+];
 const NAME_STYLES = [['solid', 'Solid'], ['gradient', 'Gradient'], ['glow', 'Glow'], ['rainbow', 'Rainbow'], ['neon', 'Neon flicker'], ['fire', 'Fire']];
 const LOOK_DEFAULT = { preset: 'midnight', accent: '', font: 'Inter', size: 15, density: 'cozy', radius: 12, anim: true, avShape: 'circle', chatBg: 'none', chatImg: '', chatDim: 70, css: '' };
 let LOOK = { ...LOOK_DEFAULT, ...LS.get('huddle_look', {}) };
@@ -217,7 +225,7 @@ function applyLook() {
   const f = FONTS[LOOK.font] ? LOOK.font : 'Inter';
   if (f !== 'Inter' && !document.getElementById('font-' + f)) { const l = document.createElement('link'); l.id = 'font-' + f; l.rel = 'stylesheet'; l.href = `https://fonts.googleapis.com/css2?family=${FONTS[f]}&display=swap`; document.head.append(l); }
   r.style.setProperty('--font', `"${f}", Inter, system-ui, "Segoe UI", sans-serif`);
-  r.dataset.preset = LOOK.preset; r.dataset.density = LOOK.density; r.dataset.anim = LOOK.anim ? 'on' : 'off'; r.dataset.avshape = LOOK.avShape; r.dataset.light = LOOK.preset === 'light' ? '1' : '';
+  r.dataset.preset = LOOK.preset; r.dataset.density = LOOK.density; r.dataset.anim = LOOK.anim ? 'on' : 'off'; r.dataset.avshape = LOOK.avShape; r.dataset.light = ['light', 'club'].includes(LOOK.preset) ? '1' : '';
   const img = safeUrl(LOOK.chatImg);
   const dim = (LOOK.chatDim ?? 70) / 100;
   r.style.setProperty('--chatbg', img ? `linear-gradient(color-mix(in srgb, var(--bg2) ${Math.round(dim * 100)}%, transparent), color-mix(in srgb, var(--bg2) ${Math.round(dim * 100)}%, transparent)), url("${img}") center/cover fixed` : (CHAT_BGS[LOOK.chatBg] || 'none'));
@@ -275,6 +283,7 @@ function profileTabHtml(me) {
   return `<div class="profGrid"><div>
     <div class="avEdit">${av(me)}<div class="btnRow"><button class="btn ghost sm" data-a="avatarUp">Avatar</button><button class="btn ghost sm" data-a="bannerUp">Banner</button>${me.avatar ? '<button class="btn ghost sm" data-a="avatarRm">Remove avatar</button>' : ''}${me.banner ? '<button class="btn ghost sm" data-a="bannerRm">Remove banner</button>' : ''}</div></div>
     <p class="muted" style="margin-top:-8px">GIFs work: animated avatars and banners are free here.</p>
+    <label class="field"><span>Literature Club looks</span><div class="looks">${PROFILE_LOOKS.map((l) => `<button class="lookBtn" data-a="pfLook" data-k="${l.k}" style="--la:${l.theme.a};--lb:${l.theme.b};--lc:${l.color}"><i>${l.icon}</i><b>${l.label}</b></button>`).join('')}</div></label>
     <label class="field"><span>Display name</span><input class="input" id="pfName" maxlength="32" value="${esc(me.displayName)}"></label>
     <label class="field"><span>Status</span><input class="input" id="pfStatus" maxlength="80" value="${esc(me.status || '')}" placeholder="🎮 Playing something? Busy?"></label>
     <label class="field"><span>About me</span><textarea class="input" id="pfBio" maxlength="300" rows="3" placeholder="Tell your friends something">${esc(me.bio || '')}</textarea></label>
@@ -1626,6 +1635,16 @@ const A = {
   pfNameStyle: (el) => { draftProfile.theme.nameStyle = el.dataset.k; $$('.chip[data-a="pfNameStyle"]').forEach((x) => x.classList.toggle('on', x === el)); renderProfilePreview(); },
   pfDeco: (el) => { draftProfile.decoration = el.dataset.k; $$('.decoOpt').forEach((x) => x.classList.toggle('on', x === el)); renderProfilePreview(); },
   pfSave: () => saveProfile(),
+  pfLook: (el) => {
+    const l = PROFILE_LOOKS.find((x) => x.k === el.dataset.k); if (!l || !draftProfile) return;
+    Object.assign(draftProfile, { color: l.color, decoration: l.decoration, theme: { ...l.theme }, status: l.status, bio: l.bio });
+    $('#pfStatus').value = l.status; $('#pfBio').value = l.bio; $('#pfA').value = l.theme.a; $('#pfB').value = l.theme.b; $('#pfColor').value = l.color;
+    $$('.lookBtn').forEach((x) => x.classList.toggle('on', x === el));
+    $$('.decoOpt').forEach((x) => x.classList.toggle('on', x.dataset.k === l.decoration));
+    $$('.chip[data-a="pfNameStyle"]').forEach((x) => x.classList.toggle('on', x.dataset.k === l.theme.nameStyle));
+    $$('.sw').forEach((x) => x.classList.toggle('on', x.dataset.c === l.color));
+    renderProfilePreview(); toast(`${l.label} look applied — hit Save profile to keep it`);
+  },
   lookPreset: (el) => { LOOK.preset = el.dataset.k; LOOK.accent = ''; saveLook(); settingsModal('look'); },
   lookAccReset: () => { LOOK.accent = ''; saveLook(); settingsModal('look'); },
   lookSet: (el) => { LOOK[el.dataset.key] = el.dataset.v; saveLook(); settingsModal('look'); },
