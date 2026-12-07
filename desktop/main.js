@@ -95,16 +95,51 @@ ipcMain.on('server:set', (_e, url) => {
 });
 ipcMain.on('server:change', () => { const s = readSettings(); delete s.serverUrl; writeSettings(s); win.loadFile(path.join(__dirname, 'setup.html'), { query: { current: serverUrl() } }); });
 ipcMain.on('retry', () => loadApp());
-// Global keybinds (work while gaming / Huddle in background)
+// Global keybinds — work while gaming / Huddle is in the background.
+// Primary: a system-wide key listener (uiohook) like Discord uses: supports push-to-talk (key up/down),
+// mouse side buttons, and doesn't swallow the key from your game. Fallback: Electron globalShortcut (toggles only).
+let hook = null, hookKeys = null, binds = {}, held = new Set();
+try { hook = require('uiohook-napi'); } catch (e) { console.warn('uiohook unavailable, using globalShortcut', e.message); }
+const PUNCT = { ';': 'Semicolon', '=': 'Equal', ',': 'Comma', '-': 'Minus', '.': 'Period', '/': 'Slash', '`': 'Backquote', '[': 'BracketLeft', '\\': 'Backslash', ']': 'BracketRight', "'": 'Quote', Escape: 'Escape' };
+function parseCombo(c) {
+  const parts = String(c || '').split('+').filter(Boolean); if (!parts.length) return null;
+  const main = parts.pop();
+  return { ctrl: parts.includes('Ctrl'), alt: parts.includes('Alt'), shift: parts.includes('Shift'), meta: parts.includes('Meta'), main: PUNCT[main] || main };
+}
+function startHook() {
+  if (!hook || hookKeys) return;
+  const { uIOhook, UiohookKey } = hook;
+  hookKeys = {}; for (const [n, code] of Object.entries(UiohookKey)) if (!(code in hookKeys)) hookKeys[code] = n;
+  const fire = (name, mods, down) => {
+    for (const [act, b] of Object.entries(binds)) {
+      if (!b || b.main !== name) continue;
+      if (act !== 'ptt' && (b.ctrl !== !!mods.ctrlKey || b.alt !== !!mods.altKey || b.shift !== !!mods.shiftKey || b.meta !== !!mods.metaKey)) continue;
+      if (act === 'ptt' && down && ((b.ctrl && !mods.ctrlKey) || (b.alt && !mods.altKey) || (b.shift && !mods.shiftKey))) continue;
+      const k = act + ':' + name;
+      if (down) { if (held.has(k)) continue; held.add(k); } else { if (!held.has(k)) continue; held.delete(k); if (act !== 'ptt') continue; }
+      win?.webContents.send('hotkey', act, down);
+    }
+  };
+  uIOhook.on('keydown', (e) => fire(hookKeys[e.keycode], e, true));
+  uIOhook.on('keyup', (e) => fire(hookKeys[e.keycode], e, false));
+  uIOhook.on('mousedown', (e) => { if (e.button >= 4) fire('Mouse' + e.button, e, true); });
+  uIOhook.on('mouseup', (e) => { if (e.button >= 4) fire('Mouse' + e.button, e, false); });
+  try { uIOhook.start(); } catch (e) { console.warn('uiohook failed to start', e.message); hook = null; hookKeys = null; }
+}
 const toAccel = (c) => String(c || '').split('+').map((k) => ({ Ctrl: 'CommandOrControl', Meta: 'Super', ArrowUp: 'Up', ArrowDown: 'Down', ArrowLeft: 'Left', ArrowRight: 'Right', Escape: 'Esc' }[k] || k)).join('+');
-ipcMain.on('hotkeys:set', (_e, map) => {
+ipcMain.handle('hotkeys:set', (_e, map) => {
+  binds = {}; held.clear();
+  for (const [act, combo] of Object.entries(map || {})) binds[act] = parseCombo(combo);
   globalShortcut.unregisterAll();
+  startHook();
+  if (hook && hookKeys) return { mode: 'global', ptt: true, mouse: true };
   for (const [act, combo] of Object.entries(map || {})) {
-    if (!combo) continue;
-    try { globalShortcut.register(toAccel(combo), () => win?.webContents.send('hotkey', act)); } catch (e) { console.warn('hotkey', combo, e.message); }
+    if (!combo || act === 'ptt' || /^Mouse/.test(combo)) continue;
+    try { globalShortcut.register(toAccel(combo), () => win?.webContents.send('hotkey', act, true)); } catch (e) { console.warn('hotkey', combo, e.message); }
   }
+  return { mode: 'shortcut', ptt: false, mouse: false };
 });
-app.on('will-quit', () => globalShortcut.unregisterAll());
+app.on('will-quit', () => { globalShortcut.unregisterAll(); try { hook?.uIOhook.stop(); } catch {} });
 
 function createTray() {
   tray = new Tray(nativeImage.createFromPath(path.join(__dirname, 'build', 'tray.png')));

@@ -1,7 +1,7 @@
 {
   "name": "huddle",
   "productName": "Huddle",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Huddle - hang out with your friends",
   "author": "Matthew",
   "main": "main.js",
@@ -17,7 +17,8 @@
       "setup.html",
       "offline.html",
       "config.json",
-      "build/*.png"
+      "build/*.png",
+      "node_modules/**/*"
     ],
     "directories": {
       "output": "dist",
@@ -41,10 +42,16 @@
       "shortcutName": "Huddle",
       "runAfterFinish": true,
       "artifactName": "Huddle-Setup.${ext}"
-    }
+    },
+    "asarUnpack": [
+      "node_modules/uiohook-napi/**"
+    ]
   },
   "devDependencies": {
     "electron": "38.8.6",
     "electron-builder": "26.18.0"
+  },
+  "dependencies": {
+    "uiohook-napi": "1.5.5"
   }
 }

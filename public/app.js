@@ -2182,9 +2182,20 @@ document.addEventListener('keydown', (e) => {
   const act = KEY_ACTIONS.find(([a]) => prefs.keys[a] === c)?.[0];
   if (!act) return;
   e.preventDefault();
-  if (desk?.setHotkeys && act !== 'ptt') return; // the desktop app handles these globally
+  if (deskKeys === 'global' || (deskKeys === 'shortcut' && act !== 'ptt')) return; // the desktop app handles these system-wide
   runKeyAction(act, true, e.repeat);
 }, true);
+// mouse side buttons (Mouse4 = back, Mouse5 = forward)
+document.addEventListener('mousedown', (e) => {
+  if (e.button < 3) return;
+  const c = 'Mouse' + (e.button + 1);
+  if (recording) { e.preventDefault(); for (const [a] of KEY_ACTIONS) if (a !== recording && prefs.keys[a] === c) prefs.keys[a] = ''; prefs.keys[recording] = c; recording = null; savePrefs(); pushDesktopKeys(); settingsModal('keys'); return; }
+  if (!S || deskKeys === 'global') return;
+  const act = KEY_ACTIONS.find(([a]) => prefs.keys[a] === c)?.[0]; if (!act) return;
+  e.preventDefault(); runKeyAction(act, true);
+}, true);
+document.addEventListener('mouseup', (e) => { if (e.button >= 3 && deskKeys !== 'global' && prefs.keys.ptt === 'Mouse' + (e.button + 1)) runKeyAction('ptt', false); }, true);
+document.addEventListener('auxclick', (e) => { if (e.button >= 3 && KEY_ACTIONS.some(([a]) => prefs.keys[a] === 'Mouse' + (e.button + 1))) e.preventDefault(); }, true);
 document.addEventListener('keyup', (e) => {
   if (!prefs.keys.ptt || !pttHeld) return;
   const main = prefs.keys.ptt.split('+').pop();
@@ -2203,11 +2214,18 @@ function runKeyAction(act, down, repeat) {
 }
 // Push-to-talk mode: mic is off unless the key is held
 function pttMode() { return !!prefs.keys.ptt && prefs.pttOnly; }
-function pushDesktopKeys() { try { desk?.setHotkeys?.({ mute: prefs.keys.mute, deafen: prefs.keys.deafen, leave: prefs.keys.leave }); } catch {} }
-desk?.onHotkey?.((act) => runKeyAction(act, true));
+let deskKeys = null; // 'global' (system-wide listener) | 'shortcut' (toggles only) | null (no desktop app)
+async function pushDesktopKeys() {
+  if (!desk?.setHotkeys) return;
+  try { const r = await desk.setHotkeys({ mute: prefs.keys.mute, deafen: prefs.keys.deafen, leave: prefs.keys.leave, ptt: prefs.keys.ptt }); deskKeys = r?.mode || 'shortcut'; } catch { deskKeys = 'shortcut'; }
+}
+desk?.onHotkey?.((act, down) => runKeyAction(act, down !== false));
 pushDesktopKeys();
 function keysTabHtml() {
-  return `<h4 class="tabTitle">Keybinds</h4><p class="muted" style="margin-top:-4px">Click a keybind, then press the keys you want. Esc cancels. ${desk?.setHotkeys ? 'In the desktop app, mute/deafen work even when Huddle is in the background.' : 'In the browser/installed web app, keybinds work while the Huddle window is focused.'}</p>
+  return `<h4 class="tabTitle">Keybinds</h4><p class="muted" style="margin-top:-4px">Click a keybind, then press the keys you want. Esc cancels. Mouse side buttons work too.</p>
+    ${deskKeys === 'global' ? '<div class="keyNote ok">✅ Desktop app: all keybinds work everywhere, even while you\'re in a game. Keys still reach your game.</div>'
+      : deskKeys === 'shortcut' ? '<div class="keyNote">⚠️ Desktop app (basic mode): mute/deafen work everywhere; push-to-talk only while Huddle is focused. Update the desktop app for full support.</div>'
+      : `<div class="keyNote warn">⚠️ <b>You're using Huddle in a browser window, so keybinds only work while Huddle is focused.</b> Browsers don't let websites see your keys while you're in another app. For keybinds that work while gaming, use the <b>Huddle desktop app</b>. <a href="/download" target="_blank" rel="noopener">Download for Windows</a></div>`}
     <div class="keyList">${KEY_ACTIONS.map(([a, l]) => `<div class="keyRow"><span>${l}</span><button class="keyCap ${recording === a ? 'rec' : ''}" data-a="keyRec" data-k="${a}">${recording === a ? 'Press keys…' : prefs.keys[a] ? prefs.keys[a].split('+').map((x) => `<kbd>${esc(x)}</kbd>`).join('<i>+</i>') : '<em>Not set</em>'}</button>${prefs.keys[a] ? `<button class="iconBtn" data-a="keyClear" data-k="${a}" title="Clear">✕</button>` : '<span style="width:34px"></span>'}</div>`).join('')}</div>
     <label class="check"><input type="checkbox" id="kPtt" ${prefs.pttOnly ? 'checked' : ''} ${prefs.keys.ptt ? '' : 'disabled'}> Push-to-talk mode: my mic is only on while I hold the push-to-talk key</label>
     <div class="acts" style="justify-content:flex-start"><button class="btn ghost" data-a="keyReset">Reset to Discord defaults</button></div>`;
