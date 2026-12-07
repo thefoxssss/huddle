@@ -461,3 +461,10 @@ hr.s{border:0;border-top:1px solid var(--line);margin:18px 0}
 .tile.scr{grid-column:span 2}
 .tiles.focus .tile.scr{grid-column:auto}
 @media(max-width:700px){.tile.scr{grid-column:auto}}
+.cropModal{width:auto;max-width:min(600px,100%)}
+.cropWrap{margin:0 auto;max-width:100%;touch-action:none}
+.cropWrap canvas{display:block;max-width:100%;border-radius:12px;cursor:grab;background:repeating-conic-gradient(#222 0 25%,#2c2c2c 0 50%) 0 0/16px 16px}
+.cropWrap canvas:active{cursor:grabbing}
+.cropZoom{display:flex;align-items:center;gap:10px;margin:14px auto 0;max-width:360px;color:var(--ink2);font-weight:700}
+.cropZoom input{flex:1;accent-color:var(--acc)}
+.tipToast{max-width:380px;line-height:1.45}

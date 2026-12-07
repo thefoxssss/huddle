@@ -196,7 +196,7 @@ function applyLook() {
 let syncT = 0;
 function syncSettings() {
   clearTimeout(syncT);
-  syncT = setTimeout(() => { if (socket?.connected) api('settings:save', { settings: { look: LOOK, prefs: { notifyAll: prefs.notifyAll, sounds: prefs.sounds, noise: prefs.noise, outVol: prefs.outVol, sbVol: prefs.sbVol, shareQ: prefs.shareQ } } }); }, 800);
+  syncT = setTimeout(() => { if (socket?.connected) api('settings:save', { settings: { look: LOOK, prefs: { notifyAll: prefs.notifyAll, sounds: prefs.sounds, noise: prefs.noise, outVol: prefs.outVol, sbVol: prefs.sbVol, shareQ: prefs.shareQ, camQ: prefs.camQ, shareAudio: prefs.shareAudio } } }); }, 800);
 }
 function saveLook() { LS.set('huddle_look', LOOK); applyLook(); syncSettings(); }
 applyLook();
@@ -410,6 +410,72 @@ function groupSettingsModal(c) {
     <div class="tabTitle">Members</div><div class="ppList">${c.members.map(user).map((u) => `<div class="ppRow">${av(u, { dot: true })}<div><b>${esc(u.displayName)} ${u.id === c.ownerId ? '👑' : ''}</b><span>@${esc(u.username)}</span></div></div>`).join('')}</div>
     <hr class="s"><div class="acts" style="justify-content:space-between"><button class="btn danger" data-a="groupLeave" data-id="${c.id}">Leave group</button><div style="display:flex;gap:10px"><button class="btn ghost" data-a="groupAdd" data-id="${c.id}">Add friends</button><button class="btn ghost" data-a="closeModal">Close</button></div></div>`);
   $('#gsnForm', w).onsubmit = async (e) => { e.preventDefault(); const r = await call('group:update', { channelId: c.id, name: $('#gsnName').value }); if (r.dm) { S.dms.set(r.dm.id, r.dm); toast('Saved'); renderAll(); } };
+}
+
+
+// =====================================================================
+// Image cropper (avatars, banners, server & group icons)
+// =====================================================================
+function cropImage(file, { aspect = 1, outW = 512, outH = 512, round = true, title = 'Crop your picture' } = {}) {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onerror = () => { URL.revokeObjectURL(url); toast('Couldn\'t open that image'); resolve(null); };
+    img.onload = () => {
+      const isGif = /gif/i.test(file.type);
+      const VW = Math.min(aspect >= 1.5 ? 520 : 340, innerWidth - 80), VH = VW;
+      const boxW = aspect >= 1 ? VW : Math.round(VH * aspect), boxH = aspect >= 1 ? Math.round(VW / aspect) : VH;
+      const w = modal(`<h3>${esc(title)}</h3><p class="sub">Drag to move · scroll or use the slider to zoom</p>
+        <div class="cropWrap" style="width:${boxW + 40}px;height:${boxH + 40}px"><canvas id="cropCv" width="${boxW + 40}" height="${boxH + 40}"></canvas></div>
+        <div class="cropZoom"><span>－</span><input type="range" id="cropZ" min="1" max="4" step="0.01" value="1"><span>＋</span></div>
+        ${isGif ? '<p class="muted">Cropping makes a still picture. To keep the animation, use “Keep animated”.</p>' : ''}
+        <div class="acts">${isGif ? '<button class="btn ghost" id="cropGif">Keep animated (no crop)</button>' : ''}<button class="btn ghost" id="cropNo">Cancel</button><button class="btn" id="cropOk">Apply</button></div>`, 'cropModal');
+      const cv = $('#cropCv', w), g = cv.getContext('2d'), pad = 20;
+      const base = Math.max(boxW / img.width, boxH / img.height);
+      let z = 1, ox = (boxW - img.width * base) / 2, oy = (boxH - img.height * base) / 2;
+      const clamp = () => { const sw = img.width * base * z, sh = img.height * base * z; ox = Math.min(0, Math.max(boxW - sw, ox)); oy = Math.min(0, Math.max(boxH - sh, oy)); };
+      const draw = () => {
+        clamp();
+        g.clearRect(0, 0, cv.width, cv.height);
+        g.drawImage(img, pad + ox, pad + oy, img.width * base * z, img.height * base * z);
+        g.save(); g.fillStyle = 'rgba(0,0,0,.62)'; g.beginPath(); g.rect(0, 0, cv.width, cv.height);
+        if (round) g.ellipse(pad + boxW / 2, pad + boxH / 2, boxW / 2, boxH / 2, 0, 0, Math.PI * 2, true); else g.rect(pad + boxW, pad, -boxW, boxH);
+        g.fill('evenodd'); g.restore();
+        g.strokeStyle = 'rgba(255,255,255,.9)'; g.lineWidth = 2; g.beginPath();
+        if (round) g.ellipse(pad + boxW / 2, pad + boxH / 2, boxW / 2, boxH / 2, 0, 0, Math.PI * 2); else g.rect(pad, pad, boxW, boxH);
+        g.stroke();
+      };
+      const zoomTo = (nz, cx = boxW / 2, cy = boxH / 2) => { nz = Math.max(1, Math.min(4, nz)); const k = nz / z; ox = cx - (cx - ox) * k; oy = cy - (cy - oy) * k; z = nz; $('#cropZ', w).value = z; draw(); };
+      let drag = null;
+      cv.onpointerdown = (e) => { drag = { x: e.clientX, y: e.clientY, ox, oy }; cv.setPointerCapture(e.pointerId); };
+      cv.onpointermove = (e) => { if (!drag) return; ox = drag.ox + (e.clientX - drag.x); oy = drag.oy + (e.clientY - drag.y); draw(); };
+      cv.onpointerup = () => { drag = null; };
+      cv.onwheel = (e) => { e.preventDefault(); const r = cv.getBoundingClientRect(); zoomTo(z * (e.deltaY < 0 ? 1.08 : 0.93), e.clientX - r.left - pad, e.clientY - r.top - pad); };
+      $('#cropZ', w).oninput = (e) => zoomTo(+e.target.value);
+      let done = false;
+      const finish = (v) => { if (done) return; done = true; URL.revokeObjectURL(url); resolve(v); closeModal(); };
+      w._onClose = () => { if (!done) { done = true; URL.revokeObjectURL(url); resolve(null); } };
+      $('#cropNo', w).onclick = () => finish(null);
+      const gifBtn = $('#cropGif', w); if (gifBtn) gifBtn.onclick = () => finish(file);
+      $('#cropOk', w).onclick = () => {
+        const out = document.createElement('canvas'); out.width = outW; out.height = outH;
+        const o = out.getContext('2d'); o.imageSmoothingQuality = 'high';
+        const s = base * z; // screen px per image px
+        o.drawImage(img, -ox / s, -oy / s, boxW / s, boxH / s, 0, 0, outW, outH);
+        const type = round ? 'image/png' : 'image/jpeg';
+        out.toBlob((bl) => finish(bl ? new File([bl], (file.name || 'image').replace(/\.[a-z0-9]+$/i, '') + (round ? '.png' : '.jpg'), { type }) : null), type, 0.92);
+      };
+      draw();
+    };
+    img.src = url;
+  });
+}
+async function pickAndCrop(opts, then) {
+  pickFiles('image/*', false, async ([f]) => {
+    if (!f) return;
+    const cropped = await cropImage(f, opts); if (!cropped) return;
+    try { const r = await uploadFile(cropped); await then(r.url); } catch (e) { toast(e.message); }
+  });
 }
 
 // ---------------- auth ----------------
@@ -1101,6 +1167,8 @@ async function settingsModal(tab = settingsTab) {
       <hr class="s"><label class="field"><span>Output volume (everyone) <b id="outV">${Math.round((prefs.outVol ?? 1) * 100)}%</b></span><input type="range" min="0" max="200" step="5" id="sOut" value="${Math.round((prefs.outVol ?? 1) * 100)}"></label>
       <label class="field"><span>Soundboard volume <b id="sbV">${Math.round((prefs.sbVol ?? 0.6) * 100)}%</b></span><input type="range" min="0" max="100" step="5" id="sSb" value="${Math.round((prefs.sbVol ?? 0.6) * 100)}"></label>
       <p style="color:var(--ink3);font-size:13px;margin-top:-6px">Tip: click a friend in a voice channel to turn them up to 300% or down.</p>
+      <label class="field"><span>Camera quality</span><select class="input" id="sCamQ">${Object.entries(CAM_Q).map(([k, q]) => `<option value="${k}" ${(prefs.camQ || '720p') === k ? 'selected' : ''}>${q.label}</option>`).join('')}</select></label>
+      <label class="check" style="margin:-4px 0 14px"><input type="checkbox" id="sShareAudio" ${prefs.shareAudio !== false ? 'checked' : ''}> Share computer sound when I screen share</label>
       <label class="field"><span>Screen share quality</span><select class="input" id="sShare">${Object.entries(SHARE_Q).map(([k, q]) => `<option value="${k}" ${(prefs.shareQ || '1080p30') === k ? 'selected' : ''}>${q.label}</option>`).join('')}</select></label>
       <hr class="s"><button class="btn ghost" data-a="micTest">Test my mic</button><div class="meter"><i id="micLvl"></i></div>
       <p style="color:var(--ink3);font-size:13px">${devs.some((d) => d.label) ? '' : 'Device names show up after you allow mic access once.'}</p>`;
@@ -1128,6 +1196,8 @@ async function settingsModal(tab = settingsTab) {
     $('#sOut', w).oninput = (e) => { prefs.outVol = e.target.value / 100; $('#outV').textContent = e.target.value + '%'; applyVolumes(); savePrefs(); };
     $('#sSb', w).oninput = (e) => { prefs.sbVol = e.target.value / 100; $('#sbV').textContent = e.target.value + '%'; savePrefs(); };
     $('#sShare', w).onchange = (e) => { prefs.shareQ = e.target.value; savePrefs(); toast('Applies next time you share'); };
+    $('#sCamQ', w).onchange = (e) => { prefs.camQ = e.target.value; savePrefs(); if (V.cam) { stopCam(); startCam(); } };
+    $('#sShareAudio', w).onchange = (e) => { prefs.shareAudio = e.target.checked; savePrefs(); };
   } else if (tab === 'notif') {
     $('#sAll', w).onchange = (e) => { prefs.notifyAll = e.target.checked; savePrefs(); };
     $('#sSounds', w).onchange = (e) => { prefs.sounds = e.target.checked; savePrefs(); };
@@ -1201,7 +1271,7 @@ const A = {
   copy: (el) => { const i = document.getElementById(el.dataset.src); i.select(); (navigator.clipboard?.writeText(i.value) || Promise.reject()).then(() => toast('Copied!')).catch(() => { try { document.execCommand('copy'); toast('Copied!'); } catch { toast('Press Ctrl+C to copy'); } }); },
   newInvite: async () => { await call('guild:newInvite', { guildId: S.view.guildId }); setTimeout(guildSettings, 200); },
   leaveGuild: () => { const g = S.guilds.get(S.view.guildId); const own = g.ownerId === S.me.id; confirmModal(own ? 'Delete server?' : 'Leave server?', own ? `This deletes ${g.name} and all its messages for everyone. No undo.` : `You can rejoin later with an invite code.`, own ? 'Delete' : 'Leave', () => call('guild:leave', { guildId: g.id })); },
-  gIconUp: () => pickFiles('image/*', false, async ([f]) => { if (!f) return; try { const r = await uploadFile(f); await call('guild:update', { guildId: S.view.guildId, icon: r.url }); setTimeout(guildSettings, 200); } catch (e) { toast(e.message); } }),
+  gIconUp: () => pickAndCrop({ title: 'Crop server icon', aspect: 1, outW: 512, outH: 512, round: true }, async (url) => { await call('guild:update', { guildId: S.view.guildId, icon: url }); setTimeout(guildSettings, 200); }),
   gIconRm: async () => { await call('guild:update', { guildId: S.view.guildId, icon: null }); setTimeout(guildSettings, 200); },
   renameChan: (el) => { $('.ctx')?.remove(); const c = chan(+el.dataset.id); promptModal('Rename channel', 'Channel name', c.name, (v) => call('channel:update', { channelId: c.id, name: v })); },
   delChan: (el) => { $('.ctx')?.remove(); const c = chan(+el.dataset.id); confirmModal(`Delete #${c.name}?`, 'All its messages will be gone for good.', 'Delete', () => call('channel:delete', { channelId: c.id })); },
@@ -1210,9 +1280,9 @@ const A = {
   sideToggle: () => $('#app').classList.toggle('sideOpen'),
   settings: (el) => { $('.profileCard')?.remove(); settingsModal(el?.dataset?.t || settingsTab); }, setTab: (el) => settingsModal(el.dataset.t),
   logout: () => { closeModal(); logout(); },
-  avatarUp: () => pickFiles('image/*', false, async ([f]) => { if (!f) return; try { const r = await uploadFile(f); await call('profile:update', { avatar: r.url }); setTimeout(() => settingsModal(settingsTab), 150); } catch (e) { toast(e.message); } }),
+  avatarUp: () => pickAndCrop({ title: 'Crop your profile picture', aspect: 1, outW: 512, outH: 512, round: true }, async (url) => { await call('profile:update', { avatar: url }); setTimeout(() => settingsModal(settingsTab), 150); }),
   avatarRm: async () => { await call('profile:update', { avatar: null }); setTimeout(() => settingsModal(settingsTab), 150); },
-  bannerUp: () => pickFiles('image/*', false, async ([f]) => { if (!f) return; try { const r = await uploadFile(f); await call('profile:update', { banner: r.url }); setTimeout(() => settingsModal('profile'), 150); } catch (e) { toast(e.message); } }),
+  bannerUp: () => pickAndCrop({ title: 'Crop your banner', aspect: 3, outW: 1200, outH: 400, round: false }, async (url) => { await call('profile:update', { banner: url }); setTimeout(() => settingsModal('profile'), 150); }),
   bannerRm: async () => { await call('profile:update', { banner: null }); setTimeout(() => settingsModal('profile'), 150); },
   pfColor: (el) => { draftProfile.color = el.dataset.c; $$('.sw').forEach((x) => x.classList.toggle('on', x === el)); renderProfilePreview(); },
   pfNameStyle: (el) => { draftProfile.theme.nameStyle = el.dataset.k; $$('.chip[data-a="pfNameStyle"]').forEach((x) => x.classList.toggle('on', x === el)); renderProfilePreview(); },
@@ -1229,7 +1299,7 @@ const A = {
   groupSettings: (el) => { const c = chan(+el.dataset.id); if (c) groupSettingsModal(c); },
   groupRename: (el) => { const c = chan(+el.dataset.id); if (c) promptModal('Rename group', 'Group name', c.name || '', async (v) => { const r = await call('group:update', { channelId: c.id, name: v }); if (r.dm) S.dms.set(r.dm.id, r.dm); renderAll(); }); },
   groupLeave: (el) => { const id = +el.dataset.id; confirmModal('Leave group?', 'You won\'t get its messages anymore unless someone adds you back.', 'Leave', () => call('group:leave', { channelId: id })); },
-  groupIconUp: (el) => { const id = +el.dataset.id; pickFiles('image/*', false, async ([f]) => { if (!f) return; try { const r = await uploadFile(f); const x = await call('group:update', { channelId: id, icon: r.url }); if (x.dm) { S.dms.set(x.dm.id, x.dm); groupSettingsModal(x.dm); renderAll(); } } catch (e) { toast(e.message); } }); },
+  groupIconUp: (el) => { const id = +el.dataset.id; pickAndCrop({ title: 'Crop group icon', aspect: 1, outW: 512, outH: 512, round: true }, async (url) => { const x = await call('group:update', { channelId: id, icon: url }); if (x.dm) { S.dms.set(x.dm.id, x.dm); groupSettingsModal(x.dm); renderAll(); } }); },
   groupIconRm: async (el) => { const x = await call('group:update', { channelId: +el.dataset.id, icon: null }); if (x.dm) { S.dms.set(x.dm.id, x.dm); groupSettingsModal(x.dm); renderAll(); } },
   emojiUp: () => emojiAddFlow(),
   emojiRm: async (el) => { await call('emoji:remove', { id: +el.dataset.id }); setTimeout(guildSettings, 200); },
@@ -1369,10 +1439,10 @@ function createPeer(sid, uid) {
   pc.onconnectionstatechange = () => {
     const st = pc.connectionState;
     if (st === 'failed') { pc.restartIce?.(); if (!p.warned) { p.warned = true; toast(`Couldn't connect audio/video with ${user(uid).displayName}. Retrying…`, 5000); } }
-    if (st === 'connected') p.warned = false;
+    if (st === 'connected') { p.warned = false; for (const [tid, sd] of p.senders) { const tr = sd.track; if (tr) tuneSender(sd, tr); } }
     renderStage();
   };
-  for (const s of localStreams()) for (const t of s.getTracks()) { const sd = pc.addTrack(t, s); p.senders.set(t.id, sd); tuneSender(sd, t); }
+  for (const s of localStreams()) for (const t of s.getTracks()) { const sd = pc.addTrack(t, s); p.senders.set(t.id, sd); tuneSender(sd, t, pc); }
   return p;
 }
 function closePeer(sid) {
@@ -1400,12 +1470,30 @@ async function onSignal({ from, userId, data }) {
   } catch (e) { console.warn('signal', e); }
 }
 const SHARE_Q = { '720p30': { w: 1280, h: 720, fps: 30, br: 2500000, label: '720p · 30fps' }, '1080p30': { w: 1920, h: 1080, fps: 30, br: 4500000, label: '1080p · 30fps' }, '1080p60': { w: 1920, h: 1080, fps: 60, br: 7000000, label: '1080p · 60fps (HD)' }, '1440p60': { w: 2560, h: 1440, fps: 60, br: 10000000, label: '1440p · 60fps (Source)' } };
-function tuneSender(sender, track) {
-  if (!sender || track.kind !== 'video' || !V.screenStream?.getTracks().includes(track)) return;
-  const q = SHARE_Q[prefs.shareQ] || SHARE_Q['1080p30'];
-  try { const prm = sender.getParameters(); prm.encodings = prm.encodings?.length ? prm.encodings : [{}]; prm.encodings[0].maxBitrate = q.br; prm.encodings[0].maxFramerate = q.fps; prm.degradationPreference = 'maintain-resolution'; sender.setParameters(prm).catch(() => {}); } catch {}
+const CAM_Q = { '480p': { w: 854, h: 480, br: 1200000, label: '480p (saves data)' }, '720p': { w: 1280, h: 720, br: 2500000, label: '720p HD' }, '1080p': { w: 1920, h: 1080, br: 4500000, label: '1080p Full HD' } };
+function preferCodecs(pc, sender) {
+  // VP9 looks much sharper than VP8 at the same bandwidth; fall back gracefully
+  try {
+    const tr = pc.getTransceivers().find((t) => t.sender === sender); if (!tr?.setCodecPreferences) return;
+    const caps = RTCRtpReceiver.getCapabilities?.('video')?.codecs || []; if (!caps.length) return;
+    const rank = (c) => /vp9/i.test(c.mimeType) ? 0 : /av1/i.test(c.mimeType) ? 1 : /h264/i.test(c.mimeType) ? 2 : /vp8/i.test(c.mimeType) ? 3 : 4;
+    tr.setCodecPreferences([...caps].sort((a, b) => rank(a) - rank(b)));
+  } catch {}
 }
-function addLocal(stream) { for (const p of V.peers.values()) for (const t of stream.getTracks()) { const sd = p.pc.addTrack(t, stream); p.senders.set(t.id, sd); tuneSender(sd, t); } }
+function tuneSender(sender, track, pc) {
+  if (!sender || track.kind !== 'video') return;
+  const isScreen = V.screenStream?.getTracks().includes(track), isCam = V.camStream?.getTracks().includes(track);
+  if (!isScreen && !isCam) return;
+  if (pc) preferCodecs(pc, sender);
+  const q = isScreen ? (SHARE_Q[prefs.shareQ] || SHARE_Q['1080p30']) : { ...(CAM_Q[prefs.camQ] || CAM_Q['720p']), fps: 30 };
+  try {
+    const prm = sender.getParameters(); prm.encodings = prm.encodings?.length ? prm.encodings : [{}];
+    Object.assign(prm.encodings[0], { maxBitrate: q.br, maxFramerate: q.fps, scaleResolutionDownBy: 1, priority: 'high', networkPriority: 'high' });
+    prm.degradationPreference = isScreen ? (q.fps >= 60 ? 'balanced' : 'maintain-resolution') : 'maintain-resolution';
+    sender.setParameters(prm).catch(() => {});
+  } catch {}
+}
+function addLocal(stream) { for (const p of V.peers.values()) for (const t of stream.getTracks()) { const sd = p.pc.addTrack(t, stream); p.senders.set(t.id, sd); tuneSender(sd, t, p.pc); } }
 function removeLocal(stream) {
   for (const p of V.peers.values()) for (const t of stream.getTracks()) { const s = p.senders.get(t.id); if (s) { try { p.pc.removeTrack(s); } catch {} p.senders.delete(t.id); } }
   stream.getTracks().forEach((t) => t.stop());
@@ -1468,7 +1556,9 @@ document.addEventListener('input', (e) => {
 async function startCam() {
   if (!V.channelId) return;
   try {
-    V.camStream = await navigator.mediaDevices.getUserMedia({ video: { deviceId: prefs.camId ? { exact: prefs.camId } : undefined, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } } });
+    const cq = CAM_Q[prefs.camQ] || CAM_Q['720p'];
+    V.camStream = await navigator.mediaDevices.getUserMedia({ video: { deviceId: prefs.camId ? { exact: prefs.camId } : undefined, width: { ideal: cq.w }, height: { ideal: cq.h }, frameRate: { ideal: 30, max: 30 }, aspectRatio: { ideal: 16 / 9 } } });
+    const ct = V.camStream.getVideoTracks()[0]; if (ct) ct.contentHint = 'motion';
   } catch { return toast('Couldn\'t open your camera'); }
   V.cam = true; addLocal(V.camStream); await pushState(); renderSide(); renderStage();
 }
@@ -1477,11 +1567,27 @@ async function startScreen() {
   if (!V.channelId) return;
   try {
     const q = SHARE_Q[prefs.shareQ] || SHARE_Q['1080p30'];
-    V.screenStream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: q.fps, max: q.fps }, width: { ideal: q.w, max: q.w }, height: { ideal: q.h, max: q.h } }, audio: true });
+    const wantAudio = prefs.shareAudio !== false;
+    V.screenStream = await navigator.mediaDevices.getDisplayMedia({
+      video: { frameRate: { ideal: q.fps, max: q.fps }, width: { ideal: q.w, max: q.w }, height: { ideal: q.h, max: q.h } },
+      // raw computer sound (no voice processing), and leave out Huddle's own audio so friends don't hear themselves
+      audio: wantAudio ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false, suppressLocalAudioPlayback: false, restrictOwnAudio: true } : false,
+      systemAudio: wantAudio ? 'include' : 'exclude', windowAudio: wantAudio ? 'system' : 'exclude', selfBrowserSurface: 'exclude', surfaceSwitching: 'include',
+    });
   } catch (e) { if (e?.name !== 'NotAllowedError') toast('Screen share didn\'t start'); return; }
   const vt = V.screenStream.getVideoTracks()[0];
-  if (vt) { vt.contentHint = 'detail'; vt.onended = () => stopScreen(); }
+  if (vt) { vt.contentHint = (SHARE_Q[prefs.shareQ] || SHARE_Q['1080p30']).fps >= 60 ? 'motion' : 'detail'; vt.onended = () => stopScreen(); }
+  const at = V.screenStream.getAudioTracks()[0];
+  if (at) at.contentHint = 'music';
+  else if (prefs.shareAudio !== false && !desk) shareAudioTip();
   V.screen = true; addLocal(V.screenStream); await pushState(); V.focus = 'me:screen'; renderSide(); renderStage();
+}
+function shareAudioTip() {
+  const t = document.createElement('div'); t.className = 'toast tipToast';
+  t.innerHTML = `<b>🔇 Friends can see your screen but can't hear it.</b><br>To share sound: stop sharing, share again, pick the <b>Entire screen</b> tab (or a browser tab) and turn on <b>Share system audio</b>. Chrome can't send sound from a single app window.<div style="margin-top:8px;display:flex;gap:8px"><button class="btn sm" data-k="again">Share again</button><button class="btn ghost sm" data-k="ok">Got it</button></div>`;
+  $('#toasts').append(t);
+  const kill = setTimeout(() => t.remove(), 20000);
+  t.onclick = async (e) => { const k = e.target.closest('button')?.dataset.k; if (!k) return; clearTimeout(kill); t.remove(); if (k === 'again') { stopScreen(); startScreen(); } };
 }
 function stopScreen() { if (!V.screenStream) return; removeLocal(V.screenStream); V.screenStream = null; V.screen = false; if (V.focus === 'me:screen') V.focus = null; pushState(); renderSide(); renderStage(); }
 
@@ -1588,9 +1694,9 @@ function stopRing(channelId) { const r = rings.get(channelId); if (!r) return; c
 // desktop app: screen picker
 if (desk?.onPickSource) {
   desk.onPickSource((sources) => new Promise((resolve) => {
-    let chosen = null, audio = false;
+    let chosen = null, audio = prefs.shareAudio !== false;
     const w = modal(`<h3>Share your screen</h3><p class="sub">Pick a screen or window.</p><div class="sources">${sources.map((s) => `<button class="source" data-id="${esc(s.id)}"><img src="${esc(s.thumbnail)}" alt=""><div>${esc(s.name)}</div></button>`).join('')}</div>
-      <label class="check"><input type="checkbox" id="shAudio"> Also share computer audio (friends may hear an echo of the call)</label><div class="acts"><button class="btn ghost" id="shNo">Cancel</button><button class="btn" id="shGo" disabled>Go live</button></div>`, 'wide');
+      <label class="check"><input type="checkbox" id="shAudio" ${prefs.shareAudio !== false ? 'checked' : ''}> Share computer sound (games, videos, music)</label><div class="acts"><button class="btn ghost" id="shNo">Cancel</button><button class="btn" id="shGo" disabled>Go live</button></div>`, 'wide');
     w._onClose = () => resolve(chosen ? { id: chosen, audio } : null);
     w.addEventListener('click', (e) => { const b = e.target.closest('.source'); if (b) { $$('.source', w).forEach((x) => x.classList.toggle('on', x === b)); chosen = b.dataset.id; $('#shGo', w).disabled = false; } });
     w.addEventListener('dblclick', (e) => { const b = e.target.closest('.source'); if (b) { chosen = b.dataset.id; audio = $('#shAudio', w).checked; closeModal(); } });
