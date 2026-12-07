@@ -564,3 +564,29 @@ hr.s{border:0;border-top:1px solid var(--line);margin:18px 0}
 .deco-raincloud{box-shadow:0 0 0 2px #8fd3ff}
 .deco-raincloud::after{content:"☁️";position:absolute;top:-62%;left:50%;transform:translateX(-50%);font-size:min(15px,60%);animation:bob 3s ease-in-out infinite}
 .deco-raincloud::before{content:"☀";position:absolute;bottom:-6px;left:-6px;font-size:11px;color:#ffd84d;animation:twinkle 2s ease-in-out infinite}
+
+/* resizable layout */
+#app{grid-template-columns:72px var(--sideW,248px) minmax(0,1fr) auto}
+#side{position:relative}
+#sideIn,#memIn{display:contents}
+#members{width:var(--memW,240px);position:relative}
+.grip{position:absolute;top:0;bottom:0;width:8px;z-index:5;cursor:col-resize;touch-action:none}
+.gripR{right:-4px}.gripL{left:-4px}
+.grip::after{content:"";position:absolute;top:0;bottom:0;left:3px;width:2px;background:var(--acc);opacity:0;transition:opacity .15s}
+.grip:hover::after,.dragging .grip::after{opacity:.8}
+.dragging,.dragging *{cursor:col-resize!important;user-select:none!important}
+.stage.compact{height:var(--callH,420px)}
+.callGrip{position:absolute;left:0;right:0;bottom:-4px;height:8px;cursor:row-resize;z-index:5;touch-action:none}
+.callGrip::after{content:"";position:absolute;left:50%;top:2px;width:48px;height:4px;margin-left:-24px;border-radius:2px;background:var(--ink3);opacity:.5}
+.callGrip:hover::after{background:var(--acc);opacity:1}
+.pop{overflow:hidden}
+.popGrip{position:absolute;left:-2px;top:-2px;width:18px;height:18px;cursor:nwse-resize;z-index:6;touch-action:none;border-top-left-radius:inherit}
+.popGrip::before{content:"";position:absolute;left:5px;top:5px;width:8px;height:8px;border-left:2px solid var(--ink3);border-top:2px solid var(--ink3);border-top-left-radius:3px;opacity:.6}
+.popGrip:hover::before{border-color:var(--acc);opacity:1}
+.sbPop .popHead .input{flex:1;padding:8px 10px;font-size:14px}
+.sbPop .popHead b{white-space:nowrap}
+.sbGrid{flex:1;min-height:0}
+.sbPop{display:flex;flex-direction:column;height:min(380px,60%)}
+@media(max-width:900px){#app{grid-template-columns:72px var(--sideW,220px) minmax(0,1fr)}}
+@media(max-width:640px){#app{grid-template-columns:64px minmax(0,1fr)}.grip{display:none}}
+.sbGrid{align-content:start;grid-auto-rows:min-content}

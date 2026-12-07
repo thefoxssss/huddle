@@ -238,8 +238,56 @@ function syncSettings() {
   clearTimeout(syncT);
   syncT = setTimeout(() => { if (socket?.connected) api('settings:save', { settings: { look: LOOK, prefs: { notifyAll: prefs.notifyAll, sounds: prefs.sounds, noise: prefs.noise, outVol: prefs.outVol, sbVol: prefs.sbVol, notifSound: prefs.notifSound, notifVol: prefs.notifVol, shareQ: prefs.shareQ, camQ: prefs.camQ, shareAudio: prefs.shareAudio, keys: prefs.keys, pttOnly: prefs.pttOnly } } }); }, 800);
 }
-function saveLook() { LS.set('huddle_look', LOOK); applyLook(); syncSettings(); }
+function saveLook() { LS.set('huddle_look', LOOK); applyLook(); applySizes(); syncSettings(); }
 applyLook();
+
+// =====================================================================
+// Resizable layout: sidebar / member list widths, popovers, call panel
+// =====================================================================
+function applySizes() {
+  const r = document.documentElement.style;
+  r.setProperty('--sideW', Math.max(190, Math.min(440, LOOK.sideW || 248)) + 'px');
+  r.setProperty('--memW', Math.max(180, Math.min(420, LOOK.memW || 240)) + 'px');
+  r.setProperty('--callH', Math.max(180, Math.min(900, LOOK.callH || 420)) + 'px');
+  r.zoom = (LOOK.zoom && LOOK.zoom !== 100) ? String(LOOK.zoom / 100) : '';
+}
+function startDrag(e, onMove, onDone) {
+  e.preventDefault();
+  const move = (ev) => onMove(ev);
+  const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); document.body.classList.remove('dragging'); onDone?.(); };
+  document.body.classList.add('dragging');
+  window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
+}
+const zf = () => (LOOK.zoom || 100) / 100;
+document.addEventListener('pointerdown', (e) => {
+  const g = e.target.closest?.('[data-grip]'); if (!g) return;
+  const kind = g.dataset.grip;
+  if (kind === 'side') { const x0 = e.clientX, w0 = LOOK.sideW || 248; startDrag(e, (ev) => { LOOK.sideW = Math.round(Math.max(190, Math.min(440, w0 + (ev.clientX - x0) / zf()))); applySizes(); }, saveLook); }
+  else if (kind === 'mem') { const x0 = e.clientX, w0 = LOOK.memW || 240; startDrag(e, (ev) => { LOOK.memW = Math.round(Math.max(180, Math.min(420, w0 - (ev.clientX - x0) / zf()))); applySizes(); }, saveLook); }
+  else if (kind === 'call') { const y0 = e.clientY, h0 = $('#stage')?.getBoundingClientRect().height / zf() || 420; startDrag(e, (ev) => { LOOK.callH = Math.round(Math.max(180, Math.min(innerHeight / zf() - 200, h0 + (ev.clientY - y0) / zf()))); applySizes(); }, saveLook); }
+  else if (kind === 'pop') {
+    const p = g.closest('.pop'); if (!p) return;
+    const r0 = p.getBoundingClientRect(), x0 = e.clientX, y0 = e.clientY, id = p.id;
+    startDrag(e, (ev) => {
+      const w = Math.max(260, Math.min(innerWidth - 24, (r0.width + (x0 - ev.clientX)) / zf())), h = Math.max(220, Math.min(innerHeight - 120, (r0.height + (y0 - ev.clientY)) / zf()));
+      p.style.width = w + 'px'; p.style.height = h + 'px';
+      (LOOK.pops ||= {})[id] = [Math.round(w), Math.round(h)];
+    }, saveLook);
+  }
+});
+document.addEventListener('dblclick', (e) => {
+  const g = e.target.closest?.('[data-grip]'); if (!g) return;
+  const k = g.dataset.grip;
+  if (k === 'side') LOOK.sideW = 248; else if (k === 'mem') LOOK.memW = 240; else if (k === 'call') LOOK.callH = 420;
+  else if (k === 'pop') { const p = g.closest('.pop'); if (p) { p.style.width = p.style.height = ''; delete (LOOK.pops || {})[p.id]; } }
+  applySizes(); saveLook();
+});
+function sizePop(p) {
+  if (!p) return;
+  if (!p.querySelector(':scope > .popGrip')) { const g = document.createElement('div'); g.className = 'popGrip'; g.dataset.grip = 'pop'; g.title = 'Drag to resize · double-click to reset'; p.prepend(g); }
+  const s = LOOK.pops?.[p.id]; if (s) { p.style.width = s[0] + 'px'; p.style.height = s[1] + 'px'; }
+}
+applySizes();
 
 function lookTabHtml() {
   const p = PRESETS[LOOK.preset] || PRESETS.midnight;
@@ -251,6 +299,11 @@ function lookTabHtml() {
     <div class="row2"><label class="field"><span>Message layout</span><div class="seg">${[['cozy', 'Cozy'], ['compact', 'Compact']].map(([k, l]) => `<button class="${LOOK.density === k ? 'on' : ''}" data-a="lookSet" data-key="density" data-v="${k}">${l}</button>`).join('')}</div></label>
     <label class="field"><span>Avatar shape</span><div class="seg">${[['circle', 'Circle'], ['squircle', 'Squircle'], ['square', 'Square']].map(([k, l]) => `<button class="${LOOK.avShape === k ? 'on' : ''}" data-a="lookSet" data-key="avShape" data-v="${k}">${l}</button>`).join('')}</div></label></div>
     <label class="check"><input type="checkbox" id="lkAnim" ${LOOK.anim ? 'checked' : ''}> Animations (message pop-ins, glows, effects)</label>
+    <hr class="s"><h4 class="tabTitle">Layout &amp; size</h4>
+    <div class="row2"><label class="field"><span>App size <b id="lkZoomV">${LOOK.zoom || 100}%</b></span><input type="range" min="75" max="140" step="5" id="lkZoom" value="${LOOK.zoom || 100}"></label>
+    <label class="field"><span>Sidebar width <b id="lkSideV">${LOOK.sideW || 248}px</b></span><input type="range" min="190" max="440" step="2" id="lkSide" value="${LOOK.sideW || 248}"></label></div>
+    <p class="muted" style="margin-top:-6px">Tip: drag the edge of the sidebar, member list, GIF/emoji pickers, soundboard or call window to resize them. Double-click an edge to reset.</p>
+    <div class="acts" style="justify-content:flex-start;margin-top:0"><button class="btn ghost sm" data-a="layoutReset">Reset all sizes</button></div>
     <hr class="s"><h4 class="tabTitle">Chat background</h4><div class="bgs">${Object.keys(CHAT_BGS).map((k) => `<button class="bgOpt ${!LOOK.chatImg && LOOK.chatBg === k ? 'on' : ''}" data-a="lookBg" data-k="${k}" style="background:${CHAT_BGS[k] || 'var(--bg2)'}, var(--bg2)">${k}</button>`).join('')}<button class="bgOpt ${LOOK.chatImg ? 'on' : ''}" data-a="lookBgImg" style="${safeUrl(LOOK.chatImg) ? `background:url('${safeUrl(LOOK.chatImg)}') center/cover` : ''}">${LOOK.chatImg ? 'your image' : '+ image'}</button></div>
     ${LOOK.chatImg ? `<label class="field" style="margin-top:12px"><span>Image dimming <b id="lkDimV">${LOOK.chatDim}%</b></span><input type="range" min="0" max="95" id="lkDim" value="${LOOK.chatDim}"></label>` : ''}
     <hr class="s"><details><summary class="tabTitle" style="cursor:pointer">Advanced: custom CSS</summary><p class="muted">Only changes how Huddle looks for you. Example: <code>.msg .mc { letter-spacing: .02em }</code></p><textarea class="input" id="lkCss" rows="5" spellcheck="false" style="font:13px ui-monospace,Consolas,monospace">${esc(LOOK.css)}</textarea></details>
@@ -262,6 +315,8 @@ function bindLookTab(w) {
   $('#lkSize', w).oninput = (e) => { LOOK.size = +e.target.value; $('#lkSizeV').textContent = e.target.value + 'px'; saveLook(); };
   $('#lkRad', w).oninput = (e) => { LOOK.radius = +e.target.value; $('#lkRadV').textContent = e.target.value + 'px'; saveLook(); };
   $('#lkAnim', w).onchange = (e) => { LOOK.anim = e.target.checked; saveLook(); };
+  let zT = 0; $('#lkZoom', w).oninput = (e) => { $('#lkZoomV').textContent = e.target.value + '%'; clearTimeout(zT); zT = setTimeout(() => { LOOK.zoom = +e.target.value; saveLook(); }, 250); };
+  $('#lkSide', w).oninput = (e) => { LOOK.sideW = +e.target.value; $('#lkSideV').textContent = e.target.value + 'px'; applySizes(); clearTimeout(zT); zT = setTimeout(saveLook, 300); };
   const dim = $('#lkDim', w); if (dim) dim.oninput = (e) => { LOOK.chatDim = +e.target.value; $('#lkDimV').textContent = e.target.value + '%'; saveLook(); };
   const css = $('#lkCss', w); let t = 0; css.oninput = () => { clearTimeout(t); t = setTimeout(() => { LOOK.css = css.value; saveLook(); }, 400); };
 }
@@ -377,9 +432,19 @@ function soundPop() {
   const g = S.guilds.get(V.guildId); if (!g) return;
   const stage = $('#stage'); if (!stage) return;
   const p = document.createElement('div'); p.className = 'pop sbPop'; p.id = 'sbPop';
-  p.innerHTML = `<div class="popHead"><b style="flex:1">Soundboard</b><button class="btn ghost sm" data-a="soundUp">+ Add sound</button></div>
-    <div class="sbGrid">${(g.sounds || []).map((x) => `<button class="sbBtn" data-a="soundPlay" data-id="${x.id}"><span>${esc(x.emoji || '🔊')}</span>${esc(x.name)}</button>`).join('') || '<div class="gifEmpty">No sounds yet.<br>Add an airhorn, a bruh, a rimshot… anyone in voice hears it.</div>'}</div>`;
-  stage.append(p);
+  const sounds = g.sounds || [];
+  p.innerHTML = `<div class="popHead"><b>Soundboard</b><input class="input" id="sbQ" placeholder="Search ${sounds.length} sound${sounds.length === 1 ? '' : 's'}…" autocomplete="off"><button class="btn ghost sm" data-a="soundUp">+ Add</button></div>
+    <div class="sbGrid" id="sbGrid"></div>`;
+  stage.append(p); sizePop(p);
+  const draw = () => {
+    const q = $('#sbQ').value.trim().toLowerCase();
+    const list = sounds.filter((x) => !q || x.name.toLowerCase().includes(q) || (x.emoji || '').includes(q));
+    $('#sbGrid').innerHTML = list.map((x) => `<button class="sbBtn" data-a="soundPlay" data-id="${x.id}" title="Play ${esc(x.name)} for everyone"><span>${esc(x.emoji || '🔊')}</span>${esc(x.name)}</button>`).join('')
+      || (sounds.length ? `<div class="gifEmpty">No sounds match “${esc(q)}”.</div>` : '<div class="gifEmpty">No sounds yet.<br>Add an airhorn, a bruh, a rimshot… anyone in voice hears it.</div>');
+  };
+  $('#sbQ').oninput = draw;
+  $('#sbQ').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); $('#sbGrid .sbBtn')?.click(); } else if (e.key === 'Escape') p.remove(); };
+  draw(); setTimeout(() => $('#sbQ')?.focus(), 30);
 }
 function soundAddModal() {
   const gid = V.guildId || S.view.guildId; if (!gid) return;
@@ -998,7 +1063,7 @@ function renderSide() {
     <button class="iconBtn ${V.muted ? 'on' : ''}" data-a="toggleMute" title="${V.muted ? 'Unmute' : 'Mute'}${prefs.keys?.mute ? ' (' + prefs.keys.mute + ')' : ''}">${V.muted ? I.micOff : I.mic}</button>
     <button class="iconBtn ${V.deafened ? 'on' : ''}" data-a="toggleDeaf" title="${V.deafened ? 'Undeafen' : 'Deafen'}${prefs.keys?.deafen ? ' (' + prefs.keys.deafen + ')' : ''}">${V.deafened ? I.headOff : I.head}</button>
     <button class="iconBtn" data-a="settings" title="Settings">${I.gear}</button></div>`;
-  $('#side').innerHTML = h;
+  $('#sideIn').innerHTML = h;
 }
 
 // ---------------- main ----------------
@@ -1082,7 +1147,7 @@ function renderMembers() {
   const ms = g.members.map(user);
   const on = ms.filter((u) => u.online), off = ms.filter((u) => !u.online);
   const row = (u) => `<button class="mem ${u.online ? '' : 'off'}" data-a="profile" data-uid="${u.id}">${av(u, { dot: true })}<div style="min-width:0"><div class="nm">${nameHtml(u)} ${u.id === g.ownerId ? '<span class="crown" title="Owner">👑</span>' : ''}</div>${u.status ? `<div class="ss">${esc(u.status)}</div>` : ''}</div></button>`;
-  el.innerHTML = `<h4>Online — ${on.length}</h4>${on.map(row).join('')}${off.length ? `<h4>Offline — ${off.length}</h4>${off.map(row).join('')}` : ''}`;
+  $('#memIn').innerHTML = `<h4>Online — ${on.length}</h4>${on.map(row).join('')}${off.length ? `<h4>Offline — ${off.length}</h4>${off.map(row).join('')}` : ''}`;
 }
 
 // ---------------- messages ----------------
@@ -1289,7 +1354,7 @@ function openEmojiPop(target) {
   const custom = em.length ? `<h5>Server emoji</h5>${em.map(([n, url]) => `<button data-a="pickEmoji" data-e=":${esc(n)}:" title=":${esc(n)}:"><img class="cemoji" src="${safeUrl(url)}" alt=""></button>`).join('')}` : '';
   const sup = target.startsWith('react:') ? `<label class="superTog"><input type="checkbox" id="superOn"> ${I.spark.replace('<svg', '<svg width="16" height="16"')} Super reaction (animated burst)</label>` : '';
   p.innerHTML = `${sup}<div class="emojiGrid">${custom}${Object.entries(EMOJI).map(([k, v]) => `<h5>${k}</h5>${v.split(' ').map((e) => `<button data-a="pickEmoji" data-e="${e}">${e}</button>`).join('')}`).join('')}</div>`;
-  comp.append(p);
+  comp.append(p); sizePop(p);
 }
 // ---------------- GIF picker (Discord-style) ----------------
 const G = { view: 'home', q: '', results: [], page: 1, next: false, loading: false, cats: null, err: '' };
@@ -1330,6 +1395,7 @@ function renderGifPop(focus) {
   }
   const keep = $('#gifQ')?.selectionStart;
   p.innerHTML = search + `<div class="gBody" id="gBody">${body}</div>${CONFIG.gifSearch ? `<div class="gPowered">Powered by ${esc(CONFIG.gifProvider || 'GIF search')}</div>` : ''}`;
+  sizePop(p);
   const q = $('#gifQ');
   if (q) {
     q.oninput = () => { clearTimeout(q._t); q._t = setTimeout(() => { const v = q.value.trim(); if (!v) { G.view = 'home'; G.q = ''; renderGifPop(true); } else gifSearch(v); }, 300); };
@@ -1669,6 +1735,7 @@ const A = {
   vuserClick: (el, e) => { const uid = +el.dataset.uid; if (uid === S.me.id) return; volPop(uid, e.clientX, e.clientY); },
   volSet: (el) => { const uid = +el.dataset.uid, v = +el.dataset.v; setUserVol(uid, v); for (const r of $$(`[data-vol="${uid}"]`)) r.value = v; for (const b of $$(`[data-volv="${uid}"]`)) b.textContent = v + '%'; renderStage(); },
   replayFx: (el) => runEffect(el.dataset.k),
+  layoutReset: () => { delete LOOK.sideW; delete LOOK.memW; delete LOOK.callH; delete LOOK.pops; LOOK.zoom = 100; saveLook(); settingsModal('look'); },
   notifPick: (el) => { prefs.notifSound = el.dataset.k; savePrefs(); playNotifSound(el.dataset.k); $$('.soundPick .chip').forEach((x) => x.classList.toggle('on', x === el)); },
   gifMaker: () => openGifMaker(),
   gmSel: (el) => { GM.sel = +el.dataset.i; gmRenderCaps(); },
@@ -1992,7 +2059,7 @@ function startMeterLoop() {
 
 // stage (video grid)
 const videoEls = new Map();
-function stageHtml(compact) { return `<div class="stage ${compact ? 'compact' : ''}" id="stage"><div class="tiles" id="tiles"></div><div class="stageBar" id="stageBar"></div></div>`; }
+function stageHtml(compact) { return `<div class="stage ${compact ? 'compact' : ''}" id="stage"><div class="tiles" id="tiles"></div><div class="stageBar" id="stageBar"></div>${compact ? '<div class="callGrip" data-grip="call" title="Drag to resize · double-click to reset"></div>' : ''}</div>`; }
 function participants() {
   if (!V.channelId) return [];
   if (V.guildId) return voiceUsers(V.guildId, V.channelId);
