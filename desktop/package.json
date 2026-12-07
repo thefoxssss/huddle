@@ -1,7 +1,7 @@
 {
   "name": "huddle",
   "productName": "Huddle",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Huddle - hang out with your friends",
   "author": "Matthew",
   "main": "main.js",

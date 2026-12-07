@@ -8,7 +8,7 @@ ipcRenderer.on('screen:pick', async (_e, { reqId, sources }) => {
 });
 
 contextBridge.exposeInMainWorld('huddleDesktop', {
-  version: '1.0.0',
+  version: '1.1.0',
   onPickSource: (fn) => { picker = fn; },
   flash: () => ipcRenderer.send('flash'),
   setBadge: (n) => ipcRenderer.send('badge', Number(n) || 0),
@@ -16,4 +16,6 @@ contextBridge.exposeInMainWorld('huddleDesktop', {
   setServer: (url) => ipcRenderer.send('server:set', String(url)),
   getServer: () => ipcRenderer.invoke('server:get'),
   retry: () => ipcRenderer.send('retry'),
+  setHotkeys: (map) => ipcRenderer.send('hotkeys:set', map),
+  onHotkey: (fn) => ipcRenderer.on('hotkey', (_e, act) => fn(String(act))),
 });

@@ -1,5 +1,5 @@
 // Huddle desktop: a Windows shell around your Huddle server.
-const { app, BrowserWindow, session, desktopCapturer, ipcMain, shell, Tray, Menu, nativeImage, Notification } = require('electron');
+const { app, BrowserWindow, session, desktopCapturer, ipcMain, shell, Tray, Menu, nativeImage, Notification, globalShortcut } = require('electron');
 const path = require('path');
 const fs = require('fs');
 
@@ -95,6 +95,16 @@ ipcMain.on('server:set', (_e, url) => {
 });
 ipcMain.on('server:change', () => { const s = readSettings(); delete s.serverUrl; writeSettings(s); win.loadFile(path.join(__dirname, 'setup.html'), { query: { current: serverUrl() } }); });
 ipcMain.on('retry', () => loadApp());
+// Global keybinds (work while gaming / Huddle in background)
+const toAccel = (c) => String(c || '').split('+').map((k) => ({ Ctrl: 'CommandOrControl', Meta: 'Super', ArrowUp: 'Up', ArrowDown: 'Down', ArrowLeft: 'Left', ArrowRight: 'Right', Escape: 'Esc' }[k] || k)).join('+');
+ipcMain.on('hotkeys:set', (_e, map) => {
+  globalShortcut.unregisterAll();
+  for (const [act, combo] of Object.entries(map || {})) {
+    if (!combo) continue;
+    try { globalShortcut.register(toAccel(combo), () => win?.webContents.send('hotkey', act)); } catch (e) { console.warn('hotkey', combo, e.message); }
+  }
+});
+app.on('will-quit', () => globalShortcut.unregisterAll());
 
 function createTray() {
   tray = new Tray(nativeImage.createFromPath(path.join(__dirname, 'build', 'tray.png')));

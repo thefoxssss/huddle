@@ -170,7 +170,8 @@ export class Hub extends DurableObject {
     const p = url.pathname;
     try {
       if (p === '/ws') return this.openSocket(url.searchParams.get('token'));
-      if (p === '/api/config') return json({ gifSearch: !!this.env.GIPHY_KEY, signupCode: !!this.env.SIGNUP_CODE, maxFileMb: MAX_FILE / 1048576, iceServers: this.iceServers(), downloadReady: true });
+      if (p === '/api/gifs/categories') return this.gifCategories(req);
+      if (p === '/api/config') return json({ gifSearch: !!(this.env.KLIPY_KEY || this.env.GIPHY_KEY), gifProvider: this.env.KLIPY_KEY ? 'KLIPY' : this.env.GIPHY_KEY ? 'GIPHY' : null, signupCode: !!this.env.SIGNUP_CODE, maxFileMb: MAX_FILE / 1048576, iceServers: this.iceServers(), downloadReady: true });
       if (p === '/api/register' && req.method === 'POST') return json(await this.register(await req.json()));
       if (p === '/api/login' && req.method === 'POST') return json(await this.login(await req.json()));
       if (p === '/api/upload' && req.method === 'POST') return this.upload(req);
@@ -272,15 +273,61 @@ export class Hub extends DurableObject {
       'Cache-Control': 'public, max-age=31536000, immutable', 'X-Content-Type-Options': 'nosniff',
     } });
   }
-  async gifSearch(req, url) {
-    if (!this.userFromToken((req.headers.get('Authorization') || '').replace(/^Bearer /, ''))) return json({ error: 'Not signed in' }, 401);
-    if (!this.env.GIPHY_KEY) return json({ results: [] });
-    try {
-      const q = encodeURIComponent(clean(url.searchParams.get('q'), 80));
-      const r = await fetch(`https://api.giphy.com/v1/gifs/${q ? `search?q=${q}&` : 'trending?'}api_key=${this.env.GIPHY_KEY}&limit=30&rating=pg-13`);
+  // ---------- GIF search (KLIPY preferred, GIPHY fallback; Tenor's API was shut down in 2026) ----------
+  authed(req) { return this.userFromToken((req.headers.get('Authorization') || '').replace(/^Bearer /, '')); }
+  async gifQuery(q, page, uid, perPage = 30) {
+    const key = `${q}|${page}|${perPage}`;
+    this.gifCache ||= new Map();
+    const hit = this.gifCache.get(key);
+    if (hit && hit.exp > now()) return hit.v;
+    let out = { results: [], next: false };
+    if (this.env.KLIPY_KEY) {
+      const base = `https://api.klipy.com/api/v1/${this.env.KLIPY_KEY}/gifs/${q ? 'search' : 'trending'}`;
+      const qs = new URLSearchParams({ page: String(page), per_page: String(perPage), customer_id: 'huddle-' + uid, locale: 'en', content_filter: 'medium' });
+      if (q) qs.set('q', q);
+      const r = await fetch(`${base}?${qs}`);
+      if (!r.ok) throw new Error('KLIPY ' + r.status);
       const j = await r.json();
-      return json({ results: (j.data || []).map((g) => ({ url: g.images?.original?.url, preview: g.images?.fixed_width?.url })).filter((g) => g.url) });
-    } catch { return json({ results: [] }); }
+      const list = j?.data?.data || j?.data?.items || (Array.isArray(j?.data) ? j.data : null) || j?.results || [];
+      out = { results: list.map((it) => this.klipyItem(it)).filter(Boolean), next: !!(j?.data?.has_next ?? list.length >= perPage) };
+    } else if (this.env.GIPHY_KEY) {
+      const qs = new URLSearchParams({ api_key: this.env.GIPHY_KEY, limit: String(perPage), offset: String((page - 1) * perPage), rating: 'pg-13', bundle: 'messaging_non_clips' });
+      if (q) qs.set('q', q);
+      const r = await fetch(`https://api.giphy.com/v1/gifs/${q ? 'search' : 'trending'}?${qs}`);
+      if (!r.ok) throw new Error('GIPHY ' + r.status);
+      const j = await r.json();
+      out = { results: (j.data || []).map((g) => ({ url: g.images?.original?.url, preview: g.images?.fixed_width?.webp || g.images?.fixed_width?.url, w: +g.images?.fixed_width?.width || 200, h: +g.images?.fixed_width?.height || 150, title: g.title || '' })).filter((g) => g.url), next: (j.pagination?.offset || 0) + (j.pagination?.count || 0) < (j.pagination?.total_count || 0) };
+    }
+    this.gifCache.set(key, { v: out, exp: now() + (q ? 30 : 10) * 60 * 1000 });
+    if (this.gifCache.size > 400) this.gifCache.delete(this.gifCache.keys().next().value);
+    return out;
+  }
+  // KLIPY items: { file: { hd|md|sm|xs: { gif|webp|mp4: { url, width, height } } } } — parse defensively
+  klipyItem(it) {
+    const f = it?.file || it?.files || it?.media || {};
+    const pick = (sizes, fmts) => { for (const sz of sizes) for (const fm of fmts) { const v = f?.[sz]?.[fm] || (sz === '' ? f?.[fm] : null); if (v?.url) return v; } return null; };
+    const full = pick(['md', 'hd', 'sm', ''], ['gif']) || pick(['md', 'hd', ''], ['webp']);
+    const prev = pick(['sm', 'xs', 'md', ''], ['webp', 'gif']) || full;
+    if (!full?.url || !/^https:\/\//.test(full.url)) return null;
+    return { url: full.url, preview: prev?.url || full.url, w: +(prev?.width || full.width) || 200, h: +(prev?.height || full.height) || 150, title: it.title || '' };
+  }
+  async gifSearch(req, url) {
+    const u = this.authed(req); if (!u) return json({ error: 'Not signed in' }, 401);
+    if (!this.env.KLIPY_KEY && !this.env.GIPHY_KEY) return json({ results: [], next: false, off: true });
+    try {
+      const q = clean(url.searchParams.get('q'), 80).trim();
+      const page = Math.max(1, Math.min(50, Number(url.searchParams.get('page')) || 1));
+      return json(await this.gifQuery(q, page, u.id));
+    } catch (e) { console.error('gif search', e); return json({ results: [], next: false, error: 'GIF search is having a moment — try again' }); }
+  }
+  async gifCategories(req) {
+    const u = this.authed(req); if (!u) return json({ error: 'Not signed in' }, 401);
+    if (!this.env.KLIPY_KEY && !this.env.GIPHY_KEY) return json({ categories: [] });
+    if (this.gifCats && this.gifCats.exp > now()) return json({ categories: this.gifCats.v });
+    const terms = ['happy', 'laugh', 'love', 'hype', 'sad', 'angry', 'dance', 'yes', 'no', 'wow', 'bruh', 'facepalm', 'gg', 'good night', 'thank you', 'confused', 'scared', 'shrug', 'clapping', 'cringe'];
+    const cats = await Promise.all(terms.map(async (t) => { try { const r = await this.gifQuery(t, 1, u.id, 3); return { term: t, preview: r.results[0]?.preview || null }; } catch { return { term: t, preview: null }; } }));
+    this.gifCats = { v: cats, exp: now() + 6 * 3600 * 1000 };
+    return json({ categories: cats });
   }
 
   // ---------- WebSocket lifecycle ----------

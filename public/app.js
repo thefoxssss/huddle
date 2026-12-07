@@ -166,6 +166,7 @@ const PRESETS = {
   forest: { name: 'Forest', bg0: '#070d09', bg1: '#0c150f', bg2: '#111d15', bg3: '#192b1f', bg4: '#22392a', line: '#1d3224', ink: '#ecf7ee', ink2: '#aec8b4', ink3: '#76917c', acc: '#a3e635' },
   candy: { name: 'Candy', bg0: '#1a0f1c', bg1: '#241428', bg2: '#2d1932', bg3: '#3d2244', bg4: '#4e2c57', line: '#432649', ink: '#fff0fb', ink2: '#e5bfe0', ink3: '#ab86a6', acc: '#ff8fd8' },
   crimson: { name: 'Crimson', bg0: '#0c0506', bg1: '#140809', bg2: '#1b0b0d', bg3: '#2a1114', bg4: '#3a171b', line: '#2f1316', ink: '#ffeaea', ink2: '#d9a9a9', ink3: '#9c6e6e', acc: '#ff3b4f' },
+  onyx: { name: 'Onyx', bg0: '#000000', bg1: '#000000', bg2: '#000000', bg3: '#170306', bg4: '#26060b', line: '#2b0a10', ink: '#ffffff', ink2: '#c9a7ab', ink3: '#7f5b60', acc: '#ff1a2e' },
   gold: { name: 'Royal', bg0: '#0b0a12', bg1: '#12111d', bg2: '#181726', bg3: '#242238', bg4: '#302d4a', line: '#29273f', ink: '#f6f1e2', ink2: '#cfc5a8', ink3: '#8f876f', acc: '#f5c542' },
 };
 const FONTS = { Inter: 'Inter', 'Space Grotesk': 'Space+Grotesk:wght@400;500;600;700', Nunito: 'Nunito:wght@400;600;700;800', Poppins: 'Poppins:wght@400;500;600;700', 'JetBrains Mono': 'JetBrains+Mono:wght@400;600;700', Outfit: 'Outfit:wght@400;500;600;700', 'Comic Neue': 'Comic+Neue:wght@400;700', 'Press Start 2P': 'Press+Start+2P' };
@@ -185,7 +186,7 @@ function applyLook() {
   const f = FONTS[LOOK.font] ? LOOK.font : 'Inter';
   if (f !== 'Inter' && !document.getElementById('font-' + f)) { const l = document.createElement('link'); l.id = 'font-' + f; l.rel = 'stylesheet'; l.href = `https://fonts.googleapis.com/css2?family=${FONTS[f]}&display=swap`; document.head.append(l); }
   r.style.setProperty('--font', `"${f}", Inter, system-ui, "Segoe UI", sans-serif`);
-  r.dataset.density = LOOK.density; r.dataset.anim = LOOK.anim ? 'on' : 'off'; r.dataset.avshape = LOOK.avShape; r.dataset.light = LOOK.preset === 'light' ? '1' : '';
+  r.dataset.preset = LOOK.preset; r.dataset.density = LOOK.density; r.dataset.anim = LOOK.anim ? 'on' : 'off'; r.dataset.avshape = LOOK.avShape; r.dataset.light = LOOK.preset === 'light' ? '1' : '';
   const img = safeUrl(LOOK.chatImg);
   const dim = (LOOK.chatDim ?? 70) / 100;
   r.style.setProperty('--chatbg', img ? `linear-gradient(color-mix(in srgb, var(--bg2) ${Math.round(dim * 100)}%, transparent), color-mix(in srgb, var(--bg2) ${Math.round(dim * 100)}%, transparent)), url("${img}") center/cover fixed` : (CHAT_BGS[LOOK.chatBg] || 'none'));
@@ -196,7 +197,7 @@ function applyLook() {
 let syncT = 0;
 function syncSettings() {
   clearTimeout(syncT);
-  syncT = setTimeout(() => { if (socket?.connected) api('settings:save', { settings: { look: LOOK, prefs: { notifyAll: prefs.notifyAll, sounds: prefs.sounds, noise: prefs.noise, outVol: prefs.outVol, sbVol: prefs.sbVol, shareQ: prefs.shareQ, camQ: prefs.camQ, shareAudio: prefs.shareAudio } } }); }, 800);
+  syncT = setTimeout(() => { if (socket?.connected) api('settings:save', { settings: { look: LOOK, prefs: { notifyAll: prefs.notifyAll, sounds: prefs.sounds, noise: prefs.noise, outVol: prefs.outVol, sbVol: prefs.sbVol, shareQ: prefs.shareQ, camQ: prefs.camQ, shareAudio: prefs.shareAudio, keys: prefs.keys, pttOnly: prefs.pttOnly } } }); }, 800);
 }
 function saveLook() { LS.set('huddle_look', LOOK); applyLook(); syncSettings(); }
 applyLook();
@@ -601,7 +602,7 @@ function bindSocket() {
   });
   socket.on('dm:update', (d) => { if (!S) return; S.dms.set(d.id, d); renderSide(); if (S.view.channelId === d.id) { renderMainHead(); renderMembers(); } });
   socket.on('dm:remove', ({ channelId }) => { if (!S) return; S.dms.delete(channelId); if (V.channelId === channelId) leaveVoice(); if (S.view.channelId === channelId) go({ home: true }); else renderSide(); });
-  socket.on('settings', (st) => { if (!st) return; LOOK = { ...LOOK_DEFAULT, ...(st.look || {}) }; Object.assign(prefs, st.prefs || {}); LS.set('huddle_look', LOOK); savePrefs(); applyLook(); });
+  socket.on('settings', (st) => { if (!st) return; LOOK = { ...LOOK_DEFAULT, ...(st.look || {}) }; Object.assign(prefs, st.prefs || {}); LS.set('huddle_look', LOOK); LS.set('huddle_prefs', prefs); applyLook(); pushDesktopKeys(); });
   socket.on('reaction:burst', ({ messageId, channelId, emoji }) => { if (S?.view.channelId === channelId) burstAt(messageId, emoji); });
   socket.on('effect', ({ channelId, kind }) => { if (S?.view.channelId === channelId) runEffect(kind); });
   socket.on('sound:play', ({ url, name, emoji, by }) => playSound(url, `${emoji || '🔊'} ${user(by).displayName} played ${name}`));
@@ -615,7 +616,7 @@ function bindSocket() {
     S.voice[guildId] = channels; renderSide(); renderStage();
     const vc = chan(S.view.channelId); if (vc?.kind === 'voice' && vc.guildId === guildId && V.channelId !== vc.id) renderMain();
   });
-  socket.on('gifs', (g) => { if (S) { S.gifs = g; if ($('#gifPop')) renderGifPop(); } });
+  socket.on('gifs', (g) => { if (S) { S.gifs = g; if ($('#gifPop')) { if (G.view === 'results') { for (const b of $$('#gifPop .star[data-url]')) { const on = g.some((x) => x.url === b.dataset.url); b.classList.toggle('on', on); b.textContent = on ? '★' : '☆'; } } else renderGifPop(); } } });
   socket.on('call:update', ({ channelId, participants }) => {
     if (!S) return;
     S.calls[channelId] = participants;
@@ -746,8 +747,8 @@ function renderSide() {
   }
   const me = S.users.get(S.me.id) || S.me;
   h += `<div class="meBar"><button class="who" data-a="settings">${av({ ...me, online: true }, { dot: true })}<div style="min-width:0"><div class="nm">${esc(me.displayName)}</div><div class="us">${esc(me.status || '@' + me.username)}</div></div></button>
-    <button class="iconBtn ${V.muted ? 'on' : ''}" data-a="toggleMute" title="${V.muted ? 'Unmute' : 'Mute'}">${V.muted ? I.micOff : I.mic}</button>
-    <button class="iconBtn ${V.deafened ? 'on' : ''}" data-a="toggleDeaf" title="${V.deafened ? 'Undeafen' : 'Deafen'}">${V.deafened ? I.headOff : I.head}</button>
+    <button class="iconBtn ${V.muted ? 'on' : ''}" data-a="toggleMute" title="${V.muted ? 'Unmute' : 'Mute'}${prefs.keys?.mute ? ' (' + prefs.keys.mute + ')' : ''}">${V.muted ? I.micOff : I.mic}</button>
+    <button class="iconBtn ${V.deafened ? 'on' : ''}" data-a="toggleDeaf" title="${V.deafened ? 'Undeafen' : 'Deafen'}${prefs.keys?.deafen ? ' (' + prefs.keys.deafen + ')' : ''}">${V.deafened ? I.headOff : I.head}</button>
     <button class="iconBtn" data-a="settings" title="Settings">${I.gear}</button></div>`;
   $('#side').innerHTML = h;
 }
@@ -1041,28 +1042,79 @@ function openEmojiPop(target) {
   p.innerHTML = `${sup}<div class="emojiGrid">${custom}${Object.entries(EMOJI).map(([k, v]) => `<h5>${k}</h5>${v.split(' ').map((e) => `<button data-a="pickEmoji" data-e="${e}">${e}</button>`).join('')}`).join('')}</div>`;
   comp.append(p);
 }
-let gifTab = 'saved', gifResults = [], gifQuery = '';
-function openGifPop() { closePops(); const comp = $('#composer'); if (!comp) return; const p = document.createElement('div'); p.className = 'pop'; p.id = 'gifPop'; comp.append(p); renderGifPop(); if (gifTab === 'search' && !gifResults.length) searchGifs(''); }
-function renderGifPop() {
-  const p = $('#gifPop'); if (!p) return;
-  const tabs = `<div class="seg"><button class="${gifTab === 'saved' ? 'on' : ''}" data-a="gifTab" data-t="saved">★ Saved</button>${CONFIG.gifSearch ? `<button class="${gifTab === 'search' ? 'on' : ''}" data-a="gifTab" data-t="search">Search</button>` : ''}</div>`;
-  let head = `<div class="popHead">${tabs}`;
-  head += gifTab === 'search' ? `<input class="input" id="gifQ" placeholder="Search GIFs" value="${esc(gifQuery)}">` : `<span style="flex:1"></span><button class="btn ghost" style="min-height:36px;padding:6px 12px" data-a="uploadGif">+ Add GIF</button>`;
-  head += '</div>';
-  let grid = '';
-  if (gifTab === 'saved') {
-    grid = S.gifs.length ? S.gifs.map((g) => `<div class="g" data-a="sendGif" data-url="${safeUrl(g.url)}"><img src="${safeUrl(g.url)}" loading="lazy" alt=""><button class="rm" data-a="rmGif" data-id="${g.id}" title="Remove from library">✕</button></div>`).join('')
-      : `<div class="gifEmpty"><div style="font-size:34px">🗂️</div><b>Your GIF library is empty</b><br>Hover any GIF or image in chat and hit <b>☆ Save</b>, or upload your own with <b>+ Add GIF</b>.${CONFIG.gifSearch ? '' : ''}</div>`;
-  } else {
-    grid = gifResults.length ? gifResults.map((g) => { const saved = S.gifs.some((x) => x.url === g.url); return `<div class="g" data-a="sendGif" data-url="${safeUrl(g.url)}"><img src="${safeUrl(g.preview)}" loading="lazy" alt=""><button class="rm" style="opacity:1;color:${saved ? 'var(--acc)' : '#fff'}" data-a="saveGif" data-url="${safeUrl(g.url)}" title="Save to library">${saved ? '★' : '☆'}</button></div>`; }).join('') : '<div class="gifEmpty">Nothing found.</div>';
-  }
-  p.innerHTML = head + `<div class="gifGrid">${grid}</div>`;
-  const q = $('#gifQ');
-  if (q) { q.oninput = () => { gifQuery = q.value; clearTimeout(q._t); q._t = setTimeout(() => searchGifs(gifQuery), 350); }; q.focus(); q.setSelectionRange(q.value.length, q.value.length); }
+// ---------------- GIF picker (Discord-style) ----------------
+const G = { view: 'home', q: '', results: [], page: 1, next: false, loading: false, cats: null, err: '' };
+function openGifPop() {
+  closePops(); const comp = $('#composer'); if (!comp) return;
+  const p = document.createElement('div'); p.className = 'pop gifPop'; p.id = 'gifPop'; comp.append(p);
+  G.view = CONFIG.gifSearch ? (G.q ? 'results' : 'home') : 'favs';
+  renderGifPop(true);
+  if (CONFIG.gifSearch && !G.cats) loadGifCats();
 }
-async function searchGifs(qs) {
-  try { const r = await fetch(`/api/gifs/search?q=${encodeURIComponent(qs)}`, { headers: { Authorization: 'Bearer ' + token } }); gifResults = (await r.json()).results || []; } catch { gifResults = []; }
-  renderGifPop();
+function gifTile(g, opts = {}) {
+  const saved = S.gifs.some((x) => x.url === g.url);
+  return `<div class="g" data-a="sendGif" data-url="${safeUrl(g.url)}" style="aspect-ratio:${(g.w || 4) / (g.h || 3)}"><img src="${safeUrl(g.preview || g.url)}" loading="lazy" alt="${esc(g.title || 'GIF')}">
+    <button class="star ${saved ? 'on' : ''}" data-a="${opts.fav ? 'rmGif' : 'saveGif'}" ${opts.fav ? `data-id="${g.id}"` : `data-url="${safeUrl(g.url)}"`} title="${opts.fav ? 'Remove from favorites' : saved ? 'Remove from favorites' : 'Add to favorites'}">${opts.fav ? '✕' : saved ? '★' : '☆'}</button></div>`;
+}
+function renderGifPop(focus) {
+  const p = $('#gifPop'); if (!p) return;
+  const back = G.view !== 'home' && CONFIG.gifSearch ? `<button class="iconBtn gBack" data-a="gifHome" title="Back">‹</button>` : '';
+  const search = CONFIG.gifSearch ? `<div class="gSearch">${back}<input class="input" id="gifQ" placeholder="Search ${esc(CONFIG.gifProvider || '')} GIFs" value="${esc(G.view === 'results' ? G.q : '')}" autocomplete="off">${G.view === 'results' && G.q ? '<button class="iconBtn" data-a="gifClear" title="Clear">✕</button>' : ''}</div>`
+    : `<div class="gSearch"><b style="flex:1;padding-left:4px">★ Favorites</b></div>`;
+  let body = '';
+  if (G.view === 'home') {
+    const fav = S.gifs[0];
+    body = `<div class="gCats">
+      <button class="gCat fav" data-a="gifFavs">${fav ? `<img src="${safeUrl(fav.url)}" alt="">` : ''}<span>★ Favorites${S.gifs.length ? ` · ${S.gifs.length}` : ''}</span></button>
+      <button class="gCat" data-a="gifCat" data-q="">${G.cats?.find((c) => c.preview) ? `<img src="${safeUrl(G.cats.find((c) => c.preview).preview)}" alt="">` : ''}<span>📈 Trending GIFs</span></button>
+      ${(G.cats || []).map((c) => `<button class="gCat" data-a="gifCat" data-q="${esc(c.term)}">${c.preview ? `<img src="${safeUrl(c.preview)}" loading="lazy" alt="">` : ''}<span>${esc(c.term)}</span></button>`).join('')}
+      ${!G.cats ? '<div class="gifEmpty">Loading…</div>' : ''}</div>`;
+  } else if (G.view === 'favs') {
+    body = S.gifs.length ? `<div class="gifGrid">${S.gifs.map((g) => gifTile({ ...g, w: 4, h: 3 }, { fav: true })).join('')}</div>`
+      : `<div class="gifEmpty"><div style="font-size:34px">⭐</div><b>No favorites yet</b><br>Click the ☆ on any GIF (here or in chat) to keep it. Or <button class="linkBtn" data-a="uploadGif">upload your own</button>.</div>`;
+    body += `<div class="gFoot"><button class="btn ghost sm" data-a="uploadGif">+ Upload a GIF</button></div>`;
+  } else {
+    body = G.results.length ? `<div class="gifGrid" id="gifGrid">${G.results.map((g) => gifTile(g)).join('')}</div>${G.loading ? '<div class="gifEmpty">Loading more…</div>' : ''}`
+      : `<div class="gifEmpty">${G.loading ? 'Searching…' : G.err ? esc(G.err) : `No GIFs found for “${esc(G.q)}”`}</div>`;
+  }
+  const keep = $('#gifQ')?.selectionStart;
+  p.innerHTML = search + `<div class="gBody" id="gBody">${body}</div>${CONFIG.gifSearch ? `<div class="gPowered">Powered by ${esc(CONFIG.gifProvider || 'GIF search')}</div>` : ''}`;
+  const q = $('#gifQ');
+  if (q) {
+    q.oninput = () => { clearTimeout(q._t); q._t = setTimeout(() => { const v = q.value.trim(); if (!v) { G.view = 'home'; G.q = ''; renderGifPop(true); } else gifSearch(v); }, 300); };
+    q.onkeydown = (e) => { if (e.key === 'Escape') closePops(); if (e.key === 'Enter') { e.preventDefault(); const v = q.value.trim(); if (v) gifSearch(v); } };
+    if (focus || document.activeElement === document.body) { q.focus(); try { q.setSelectionRange(keep ?? q.value.length, keep ?? q.value.length); } catch {} }
+  }
+  const bodyEl = $('#gBody');
+  if (bodyEl && G.view === 'results') bodyEl.onscroll = () => { if (bodyEl.scrollTop + bodyEl.clientHeight > bodyEl.scrollHeight - 300) gifMore(); };
+}
+async function gifFetch(q, page) {
+  const r = await fetch(`/api/gifs/search?q=${encodeURIComponent(q)}&page=${page}`, { headers: { Authorization: 'Bearer ' + token } });
+  return r.json();
+}
+async function gifSearch(q) {
+  G.view = 'results'; G.q = q; G.page = 1; G.results = []; G.loading = true; G.err = ''; renderGifPop();
+  const mine = ++G.seq;
+  try { const j = await gifFetch(q, 1); if (mine !== G.seq) return; G.results = j.results || []; G.next = !!j.next; G.err = j.error || ''; } catch { G.err = 'Couldn\'t reach GIF search'; }
+  G.loading = false; renderGifPop();
+}
+G.seq = 0;
+async function gifMore() {
+  if (G.loading || !G.next || G.view !== 'results') return;
+  G.loading = true; const mine = G.seq;
+  try {
+    const j = await gifFetch(G.q, G.page + 1); if (mine !== G.seq) return;
+    G.page++; G.next = !!j.next;
+    const have = new Set(G.results.map((x) => x.url));
+    const add = (j.results || []).filter((x) => !have.has(x.url));
+    G.results.push(...add);
+    const grid = $('#gifGrid'); if (grid) grid.insertAdjacentHTML('beforeend', add.map((g) => gifTile(g)).join(''));
+  } catch {}
+  G.loading = false;
+}
+async function loadGifCats() {
+  try { const r = await fetch('/api/gifs/categories', { headers: { Authorization: 'Bearer ' + token } }); G.cats = (await r.json()).categories || []; } catch { G.cats = []; }
+  if (G.view === 'home') renderGifPop();
 }
 function pickFiles(accept, multiple, cb) { const i = document.createElement('input'); i.type = 'file'; i.accept = accept; i.multiple = multiple; i.onchange = () => cb([...i.files]); i.click(); }
 
@@ -1147,6 +1199,7 @@ async function settingsModal(tab = settingsTab) {
   let body = '';
   if (tab === 'profile') body = profileTabHtml(me);
   else if (tab === 'look') body = lookTabHtml();
+  else if (tab === 'keys') body = keysTabHtml();
   else if (tab === 'account') {
     body = `<div class="avEdit">${av(me)}<div><button class="btn ghost" data-a="avatarUp">Upload picture</button>${me.avatar ? ' <button class="btn ghost" data-a="avatarRm">Remove</button>' : ''}</div></div>
       <form id="pfForm"><label class="field"><span>Display name</span><input class="input" id="pfName" maxlength="32" value="${esc(me.displayName)}"></label>
@@ -1180,11 +1233,12 @@ async function settingsModal(tab = settingsTab) {
     body = desk ? `<p>You're on the Huddle desktop app ${esc(desk.version || '')}.</p><p style="color:var(--ink2)">Server: <b>${esc(location.host)}</b></p><button class="btn ghost" data-a="changeServer">Change server</button>`
       : `<p>You're using Huddle in the browser.</p><p style="color:var(--ink2)">Install Huddle as an app: in Chrome or Edge, click the install icon at the right end of the address bar. You get its own window, a taskbar icon and notifications.</p><a class="btn" href="/" target="_blank" rel="noopener">Install options</a>`;
   }
-  const w = modal(`<div class="settingsGrid"><div class="settingsNav">${[['profile', 'Profile'], ['look', 'Appearance'], ['account', 'Account'], ['voice', 'Voice & video'], ['notif', 'Notifications'], ['app', 'App']].map(([k, l]) => `<button class="${tab === k ? 'on' : ''}" data-a="setTab" data-t="${k}">${l}</button>`).join('')}</div><div>${body}</div></div>
+  const w = modal(`<div class="settingsGrid"><div class="settingsNav">${[['profile', 'Profile'], ['look', 'Appearance'], ['account', 'Account'], ['voice', 'Voice & video'], ['keys', 'Keybinds'], ['notif', 'Notifications'], ['app', 'App']].map(([k, l]) => `<button class="${tab === k ? 'on' : ''}" data-a="setTab" data-t="${k}">${l}</button>`).join('')}</div><div>${body}</div></div>
     <div class="acts"><button class="btn ghost" data-a="closeModal">Close</button></div>`, 'wide');
   w._onClose = stopMicTest;
   if (tab === 'profile') bindProfileTab(w, me);
   if (tab === 'look') bindLookTab(w);
+  if (tab === 'keys') { const k = $('#kPtt', w); if (k) k.onchange = (e) => { prefs.pttOnly = e.target.checked; savePrefs(); applyPtt(); }; }
   if (tab === 'account') {
     $('#pfForm', w).onsubmit = async (e) => { e.preventDefault(); const r = await call('profile:update', { displayName: $('#pfName').value, status: $('#pfStatus').value }); if (r.user) toast('Profile saved'); };
     $('#pwForm', w).onsubmit = async (e) => { e.preventDefault(); const r = await call('password:change', { oldPassword: $('#pwOld').value, newPassword: $('#pwNew').value }); if (!r.error) { toast('Password changed'); $('#pwOld').value = $('#pwNew').value = ''; } };
@@ -1312,6 +1366,9 @@ const A = {
   vuserClick: (el, e) => { const uid = +el.dataset.uid; if (uid === S.me.id) return; volPop(uid, e.clientX, e.clientY); },
   volSet: (el) => { const uid = +el.dataset.uid, v = +el.dataset.v; setUserVol(uid, v); for (const r of $$(`[data-vol="${uid}"]`)) r.value = v; for (const b of $$(`[data-volv="${uid}"]`)) b.textContent = v + '%'; renderStage(); },
   replayFx: (el) => runEffect(el.dataset.k),
+  keyRec: (el) => { recording = el.dataset.k; settingsModal('keys'); },
+  keyClear: (el) => { prefs.keys[el.dataset.k] = ''; if (el.dataset.k === 'ptt') { prefs.pttOnly = false; applyPtt(); } savePrefs(); pushDesktopKeys(); settingsModal('keys'); },
+  keyReset: () => { prefs.keys = { mute: 'Ctrl+Shift+M', deafen: 'Ctrl+Shift+D', ptt: '', leave: '' }; prefs.pttOnly = false; applyPtt(); savePrefs(); pushDesktopKeys(); settingsModal('keys'); },
   pickColor: async (el) => { await call('profile:update', { color: el.dataset.c }); settingsModal('account'); },
   micTest: () => micTest ? stopMicTest() : startMicTest(),
   testNotif: async () => { if ('Notification' in window && Notification.permission !== 'granted') await Notification.requestPermission(); sfx.ping(); try { new Notification('Huddle', { body: 'Notifications are working 🎉', icon: '/icon.svg' }); } catch { toast('Notifications are blocked'); } },
@@ -1335,9 +1392,12 @@ const A = {
   },
   emojiPop: () => $('#emojiPop') ? closePops() : openEmojiPop('composer'),
   gifPop: () => $('#gifPop') ? closePops() : openGifPop(),
-  gifTab: (el) => { gifTab = el.dataset.t; renderGifPop(); if (gifTab === 'search' && !gifResults.length) searchGifs(gifQuery); },
+  gifHome: () => { G.view = 'home'; G.q = ''; G.seq++; renderGifPop(true); },
+  gifClear: () => { G.view = 'home'; G.q = ''; G.seq++; renderGifPop(true); },
+  gifFavs: () => { G.view = 'favs'; renderGifPop(); },
+  gifCat: (el) => gifSearch(el.dataset.q || '').then(() => { if (!el.dataset.q) { G.q = ''; const q = $('#gifQ'); if (q) q.placeholder = 'Trending — type to search'; } }),
   sendGif: (el, e) => { if (e.target.closest('.rm')) return; sendGif(el.dataset.url); },
-  saveGif: async (el, e) => { e.stopPropagation(); const url = el.dataset.url; const had = S.gifs.find((g) => g.url === url); if (had) { await call('gif:remove', { id: had.id }); toast('Removed from your GIFs'); } else { await call('gif:save', { url }); toast('Saved to your GIFs ★'); } setTimeout(() => renderMsgs(), 150); },
+  saveGif: async (el, e) => { e.stopPropagation(); const url = el.dataset.url; const had = S.gifs.find((g) => g.url === url); if (had) { await call('gif:remove', { id: had.id }); toast('Removed from favorites'); } else { await call('gif:save', { url }); toast('Added to favorites ★'); } if (!el.closest('#gifPop')) setTimeout(() => renderMsgs(), 150); },
   rmGif: (el, e) => { e.stopPropagation(); call('gif:remove', { id: +el.dataset.id }); },
   uploadGif: () => pickFiles('image/gif,image/webp,image/png,image/jpeg,video/mp4', true, async (files) => { for (const f of files) { try { const r = await uploadFile(f); await call('gif:save', { url: r.url }); } catch (e) { toast(e.message); } } toast('Added to your GIFs'); }),
   lightbox: (el) => { const d = document.createElement('div'); d.id = 'lightbox'; d.innerHTML = `<img src="${esc(el.dataset.src)}" alt=""><a href="${esc(el.dataset.src)}" target="_blank" rel="noopener">Open original</a>`; d.onclick = (e) => { if (e.target.tagName !== 'A') d.remove(); }; document.body.append(d); },
@@ -1379,7 +1439,7 @@ async function joinVoice(channelId) {
   audioCtx();
   V.mic = await getMic();
   if (!V.mic) toast('No microphone access — you\'re joining muted. Allow mic access to talk.', 5000);
-  else V.mic.getAudioTracks().forEach((t) => { t.enabled = !V.muted; });
+  else V.mic.getAudioTracks().forEach((t) => { t.enabled = micShouldBeOn(); });
   const r = await call('voice:join', { channelId });
   if (r.error) { V.mic?.getTracks().forEach((t) => t.stop()); V.mic = null; return; }
   V.channelId = channelId; V.guildId = c.guildId || null;
@@ -1500,7 +1560,7 @@ function removeLocal(stream) {
 }
 async function restartMic() {
   const old = V.mic; const fresh = await getMic(); if (!fresh) return toast('Couldn\'t open that microphone');
-  const nt = fresh.getAudioTracks()[0]; nt.enabled = !V.muted && !V.deafened;
+  const nt = fresh.getAudioTracks()[0]; nt.enabled = micShouldBeOn();
   if (old) {
     const ot = old.getAudioTracks()[0];
     for (const p of V.peers.values()) { const s = p.senders.get(ot.id); if (s) { await s.replaceTrack(nt); p.senders.delete(ot.id); p.senders.set(nt.id, s); } }
@@ -1508,14 +1568,16 @@ async function restartMic() {
   } else { V.mic = fresh; addLocal(fresh); }
   meter(S.me.id, V.mic);
 }
+function micShouldBeOn() { return !V.muted && !V.deafened && (!pttMode() || pttHeld); }
+function applyPtt() { V.mic?.getAudioTracks().forEach((t) => { t.enabled = micShouldBeOn(); }); renderSide(); }
 function setMute(m) {
   V.muted = m; if (!m && V.deafened) V.deafened = false;
-  V.mic?.getAudioTracks().forEach((t) => { t.enabled = !V.muted && !V.deafened; });
+  V.mic?.getAudioTracks().forEach((t) => { t.enabled = micShouldBeOn(); });
   applyVolumes(); tone(m ? [500] : [700], 0.07); if (V.channelId) pushState(); renderSide(); renderStage();
 }
 function setDeaf(d) {
   V.deafened = d;
-  V.mic?.getAudioTracks().forEach((t) => { t.enabled = !V.muted && !V.deafened; });
+  V.mic?.getAudioTracks().forEach((t) => { t.enabled = micShouldBeOn(); });
   applyVolumes(); tone(d ? [400, 300] : [300, 500], 0.07); if (V.channelId) pushState(); renderSide(); renderStage();
 }
 let master = null;
@@ -1608,7 +1670,7 @@ function startMeterLoop() {
     if (!V.channelId) return clearInterval(meterTimer);
     const now = new Set();
     for (const m of V.meters.values()) {
-      if (m.uid === S.me.id && (V.muted || V.deafened)) continue;
+      if (m.uid === S.me.id && !micShouldBeOn()) continue;
       m.an.getByteTimeDomainData(m.buf); let s = 0; for (const v of m.buf) s += (v - 128) ** 2;
       if (Math.sqrt(s / m.buf.length) > 4) now.add(m.uid);
     }
@@ -1703,6 +1765,67 @@ if (desk?.onPickSource) {
     $('#shNo', w).onclick = () => { chosen = null; closeModal(); };
     $('#shGo', w).onclick = () => { audio = $('#shAudio', w).checked; closeModal(); };
   }));
+}
+
+
+// =====================================================================
+// Keybinds (Discord defaults: Ctrl+Shift+M mute, Ctrl+Shift+D deafen)
+// =====================================================================
+const KEY_ACTIONS = [['mute', 'Toggle mute'], ['deafen', 'Toggle deafen'], ['ptt', 'Push to talk (hold)'], ['leave', 'Leave voice']];
+prefs.keys = Object.assign({ mute: 'Ctrl+Shift+M', deafen: 'Ctrl+Shift+D', ptt: '', leave: '' }, prefs.keys || {});
+function comboOf(e) {
+  const k = e.key;
+  if (['Control', 'Shift', 'Alt', 'Meta', 'AltGraph'].includes(k)) return null;
+  const main = e.code?.startsWith('Key') ? e.code.slice(3) : e.code?.startsWith('Digit') ? e.code.slice(5) : k === ' ' ? 'Space' : k.length === 1 ? k.toUpperCase() : k;
+  return [e.ctrlKey && 'Ctrl', e.altKey && 'Alt', e.shiftKey && 'Shift', e.metaKey && 'Meta', main].filter(Boolean).join('+');
+}
+const isTyping = (t) => t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
+let recording = null, pttHeld = false;
+document.addEventListener('keydown', (e) => {
+  if (recording) {
+    e.preventDefault(); e.stopPropagation();
+    if (e.key === 'Escape') { recording = null; settingsModal('keys'); return; }
+    const c = comboOf(e); if (!c) return;
+    for (const [a] of KEY_ACTIONS) if (a !== recording && prefs.keys[a] === c) prefs.keys[a] = '';
+    prefs.keys[recording] = c; recording = null; savePrefs(); pushDesktopKeys(); settingsModal('keys');
+    return;
+  }
+  if (!S || e.repeat && !prefs.keys.ptt) return;
+  const c = comboOf(e); if (!c) return;
+  const plain = !/Ctrl|Alt|Meta/.test(c) && c.length <= 6 && !/^F\d+$/.test(c);
+  if (plain && isTyping(e.target)) return; // don't hijack typing
+  const act = KEY_ACTIONS.find(([a]) => prefs.keys[a] === c)?.[0];
+  if (!act) return;
+  e.preventDefault();
+  if (desk?.setHotkeys && act !== 'ptt') return; // the desktop app handles these globally
+  runKeyAction(act, true, e.repeat);
+}, true);
+document.addEventListener('keyup', (e) => {
+  if (!prefs.keys.ptt || !pttHeld) return;
+  const main = prefs.keys.ptt.split('+').pop();
+  const c = comboOf({ ...e, key: e.key, code: e.code, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false });
+  if (c === main || e.key === 'Control' || e.key === 'Shift' || e.key === 'Alt') runKeyAction('ptt', false);
+}, true);
+window.addEventListener('blur', () => { if (pttHeld) runKeyAction('ptt', false); });
+function runKeyAction(act, down, repeat) {
+  if (act === 'mute') setMute(!V.muted);
+  else if (act === 'deafen') setDeaf(!V.deafened);
+  else if (act === 'leave') { if (V.channelId) leaveVoice(); }
+  else if (act === 'ptt') {
+    if (down && !pttHeld && !repeat) { pttHeld = true; document.documentElement.classList.add('pttOn'); if (pttMode()) applyPtt(); }
+    else if (!down && pttHeld) { pttHeld = false; document.documentElement.classList.remove('pttOn'); if (pttMode()) applyPtt(); }
+  }
+}
+// Push-to-talk mode: mic is off unless the key is held
+function pttMode() { return !!prefs.keys.ptt && prefs.pttOnly; }
+function pushDesktopKeys() { try { desk?.setHotkeys?.({ mute: prefs.keys.mute, deafen: prefs.keys.deafen, leave: prefs.keys.leave }); } catch {} }
+desk?.onHotkey?.((act) => runKeyAction(act, true));
+pushDesktopKeys();
+function keysTabHtml() {
+  return `<h4 class="tabTitle">Keybinds</h4><p class="muted" style="margin-top:-4px">Click a keybind, then press the keys you want. Esc cancels. ${desk?.setHotkeys ? 'In the desktop app, mute/deafen work even when Huddle is in the background.' : 'In the browser/installed web app, keybinds work while the Huddle window is focused.'}</p>
+    <div class="keyList">${KEY_ACTIONS.map(([a, l]) => `<div class="keyRow"><span>${l}</span><button class="keyCap ${recording === a ? 'rec' : ''}" data-a="keyRec" data-k="${a}">${recording === a ? 'Press keys…' : prefs.keys[a] ? prefs.keys[a].split('+').map((x) => `<kbd>${esc(x)}</kbd>`).join('<i>+</i>') : '<em>Not set</em>'}</button>${prefs.keys[a] ? `<button class="iconBtn" data-a="keyClear" data-k="${a}" title="Clear">✕</button>` : '<span style="width:34px"></span>'}</div>`).join('')}</div>
+    <label class="check"><input type="checkbox" id="kPtt" ${prefs.pttOnly ? 'checked' : ''} ${prefs.keys.ptt ? '' : 'disabled'}> Push-to-talk mode: my mic is only on while I hold the push-to-talk key</label>
+    <div class="acts" style="justify-content:flex-start"><button class="btn ghost" data-a="keyReset">Reset to Discord defaults</button></div>`;
 }
 
 window.addEventListener('beforeunload', () => { if (V.channelId) api('voice:leave'); });

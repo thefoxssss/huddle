@@ -468,3 +468,51 @@ hr.s{border:0;border-top:1px solid var(--line);margin:18px 0}
 .cropZoom{display:flex;align-items:center;gap:10px;margin:14px auto 0;max-width:360px;color:var(--ink2);font-weight:700}
 .cropZoom input{flex:1;accent-color:var(--acc)}
 .tipToast{max-width:380px;line-height:1.45}
+
+/* Onyx: pitch black + red */
+[data-preset=onyx] body,[data-preset=onyx] #app{background:#000}
+[data-preset=onyx] #side,[data-preset=onyx] #members{border-color:#2b0a10}
+[data-preset=onyx] .ch.on,[data-preset=onyx] .dmItem.on{background:linear-gradient(90deg,#ff1a2e26,transparent);box-shadow:inset 2px 0 #ff1a2e}
+[data-preset=onyx] .gIcon.on,[data-preset=onyx] .gIcon:hover{box-shadow:0 0 14px #ff1a2e88}
+[data-preset=onyx] .cBox{background:#0a0a0a;border:1px solid #2b0a10}
+[data-preset=onyx] .cBox:focus-within{border-color:#ff1a2e;box-shadow:0 0 0 3px #ff1a2e22}
+[data-preset=onyx] .modal,[data-preset=onyx] .pop,[data-preset=onyx] .ctx,[data-preset=onyx] .toast{background:#050505;border-color:#3a0d14}
+[data-preset=onyx] .btn:not(.ghost):not(.danger){box-shadow:0 0 16px #ff1a2e55}
+[data-preset=onyx] .mainHead,[data-preset=onyx] .sideHead{border-color:#2b0a10}
+[data-preset=onyx] .tile{background:#070707;border-color:#1a0508}
+[data-preset=onyx] .meBar{background:#000;border-top:1px solid #2b0a10}
+[data-preset=onyx] .msg:hover{background:#ff1a2e0a}
+[data-preset=onyx] ::-webkit-scrollbar-thumb{background:#3a0d14;border:2px solid #000;background-clip:padding-box}
+
+/* keybinds */
+.keyList{display:flex;flex-direction:column;gap:8px;margin-bottom:14px}
+.keyRow{display:grid;grid-template-columns:1fr auto auto;align-items:center;gap:10px;background:var(--bg2);border-radius:10px;padding:8px 10px}
+.keyCap{min-width:190px;min-height:38px;padding:6px 10px;border-radius:8px;background:var(--bg0);border:1px solid var(--line);display:flex;align-items:center;justify-content:center;gap:4px;font-size:13px}
+.keyCap:hover{border-color:var(--acc)}
+.keyCap.rec{border-color:var(--bad);color:var(--bad);animation:decoPulse 1s infinite}
+.keyCap kbd{background:var(--bg3);border:1px solid var(--line);border-bottom-width:3px;border-radius:6px;padding:2px 8px;font:700 12px var(--font)}
+.keyCap i{color:var(--ink3);font-style:normal}.keyCap em{color:var(--ink3)}
+.pttOn .meBar .who .av{box-shadow:0 0 0 2px var(--bg0),0 0 0 4px var(--acc)}
+
+/* GIF picker */
+.gifPop{width:min(480px,calc(100vw - 32px));height:min(480px,70vh)}
+.gSearch{display:flex;align-items:center;gap:6px;padding:10px;border-bottom:1px solid var(--line)}
+.gSearch .input{padding:9px 12px;font-size:14px}
+.gBack{font-size:26px;line-height:1}
+.gBody{flex:1;overflow-y:auto;min-height:0}
+.gCats{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:10px}
+.gCat{position:relative;height:92px;border-radius:10px;overflow:hidden;background:var(--bg3);display:flex;align-items:center;justify-content:center}
+.gCat img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;filter:brightness(.55);transition:transform .3s,filter .2s}
+.gCat:hover img{transform:scale(1.06);filter:brightness(.7)}
+.gCat span{position:relative;font-weight:800;font-size:15px;text-transform:capitalize;color:#fff;text-shadow:0 1px 4px #000}
+.gCat.fav{background:linear-gradient(135deg,color-mix(in srgb,var(--acc) 50%,#000),#000)}
+.gifGrid{columns:2;column-gap:8px;padding:10px}
+.gifGrid .g{position:relative;break-inside:avoid;margin-bottom:8px;border-radius:8px;overflow:hidden;background:var(--bg3);cursor:pointer;display:block;width:100%}
+.gifGrid .g img{width:100%;height:100%;object-fit:cover;display:block}
+.gifGrid .g:hover{outline:2px solid var(--acc)}
+.gifGrid .g .star{position:absolute;top:6px;right:6px;width:30px;height:30px;border-radius:50%;background:#000a;color:#fff;font-size:16px;opacity:0;transition:opacity .15s,transform .15s}
+.gifGrid .g:hover .star,.gifGrid .g .star.on{opacity:1}.gifGrid .g .star.on{color:#fee75c}
+.gifGrid .g .star:hover{transform:scale(1.15)}
+.gFoot{padding:0 10px 10px;display:flex;justify-content:center}
+.gPowered{font-size:11px;color:var(--ink3);text-align:right;padding:4px 10px 6px;border-top:1px solid var(--line)}
+.linkBtn{color:var(--acc);font-weight:700;text-decoration:underline}
