@@ -422,7 +422,12 @@ function burstAt(messageId, emoji) {
 // =====================================================================
 function playSound(url, label) {
   if (V.deafened || !safeUrl(url)) return;
-  const a = new Audio(url); a.volume = Math.min(1, prefs.sbVol ?? 0.6);
+  const vol = prefs.sbVol ?? 0.6; if (vol <= 0) return;
+  const a = new Audio(url);
+  try { // route through a gain node so the soundboard can go up to 200%
+    const ctx = audioCtx(); const src = ctx.createMediaElementSource(a); const g = ctx.createGain(); g.gain.value = vol;
+    src.connect(g).connect(ctx.destination); a.onended = () => { try { src.disconnect(); g.disconnect(); } catch {} };
+  } catch { a.volume = Math.min(1, vol); }
   if (prefs.spkId && a.setSinkId) a.setSinkId(prefs.spkId).catch(() => {});
   a.play().catch(() => {});
   if (label) { const t = document.createElement('div'); t.className = 'toast sbToast'; t.textContent = label; $('#toasts').append(t); setTimeout(() => t.remove(), 2500); }
@@ -434,8 +439,10 @@ function soundPop() {
   const p = document.createElement('div'); p.className = 'pop sbPop'; p.id = 'sbPop';
   const sounds = g.sounds || [];
   p.innerHTML = `<div class="popHead"><b>Soundboard</b><input class="input" id="sbQ" placeholder="Search ${sounds.length} sound${sounds.length === 1 ? '' : 's'}…" autocomplete="off"><button class="btn ghost sm" data-a="soundUp">+ Add</button></div>
-    <div class="sbGrid" id="sbGrid"></div>`;
+    <div class="sbGrid" id="sbGrid"></div>
+    <div class="sbVol" title="Only changes how loud the soundboard is for you">${I.vol}<input type="range" min="0" max="200" step="5" id="sbVolR" value="${Math.round((prefs.sbVol ?? 0.6) * 100)}"><b id="sbVolV">${Math.round((prefs.sbVol ?? 0.6) * 100)}%</b><button class="iconBtn" data-a="sbMute" title="Mute soundboard">${(prefs.sbVol ?? 0.6) > 0 ? '🔈' : '🔇'}</button></div>`;
   stage.append(p); sizePop(p);
+  $('#sbVolR').oninput = (e) => { prefs.sbVol = e.target.value / 100; $('#sbVolV').textContent = e.target.value + '%'; savePrefs(); };
   const draw = () => {
     const q = $('#sbQ').value.trim().toLowerCase();
     const list = sounds.filter((x) => !q || x.name.toLowerCase().includes(q) || (x.emoji || '').includes(q));
@@ -1571,7 +1578,7 @@ async function settingsModal(tab = settingsTab) {
       <label class="field"><span>Camera</span><select class="input" id="sCam">${opts('videoinput', prefs.camId)}</select></label>
       <label class="check"><input type="checkbox" id="sNoise" ${prefs.noise ? 'checked' : ''}> Noise suppression & echo cancellation</label>
       <hr class="s"><label class="field"><span>Output volume (everyone) <b id="outV">${Math.round((prefs.outVol ?? 1) * 100)}%</b></span><input type="range" min="0" max="200" step="5" id="sOut" value="${Math.round((prefs.outVol ?? 1) * 100)}"></label>
-      <label class="field"><span>Soundboard volume <b id="sbV">${Math.round((prefs.sbVol ?? 0.6) * 100)}%</b></span><input type="range" min="0" max="100" step="5" id="sSb" value="${Math.round((prefs.sbVol ?? 0.6) * 100)}"></label>
+      <label class="field"><span>Soundboard volume <b id="sbV">${Math.round((prefs.sbVol ?? 0.6) * 100)}%</b></span><input type="range" min="0" max="200" step="5" id="sSb" value="${Math.round((prefs.sbVol ?? 0.6) * 100)}"></label>
       <p style="color:var(--ink3);font-size:13px;margin-top:-6px">Tip: click a friend in a voice channel to turn them up to 300% or down.</p>
       <label class="field"><span>Camera quality</span><select class="input" id="sCamQ">${Object.entries(CAM_Q).map(([k, q]) => `<option value="${k}" ${(prefs.camQ || '720p') === k ? 'selected' : ''}>${q.label}</option>`).join('')}</select></label>
       <label class="check" style="margin:-4px 0 14px"><input type="checkbox" id="sShareAudio" ${prefs.shareAudio !== false ? 'checked' : ''}> Share computer sound when I screen share</label>
@@ -1735,6 +1742,7 @@ const A = {
   vuserClick: (el, e) => { const uid = +el.dataset.uid; if (uid === S.me.id) return; volPop(uid, e.clientX, e.clientY); },
   volSet: (el) => { const uid = +el.dataset.uid, v = +el.dataset.v; setUserVol(uid, v); for (const r of $$(`[data-vol="${uid}"]`)) r.value = v; for (const b of $$(`[data-volv="${uid}"]`)) b.textContent = v + '%'; renderStage(); },
   replayFx: (el) => runEffect(el.dataset.k),
+  sbMute: (el) => { if ((prefs.sbVol ?? 0.6) > 0) { prefs.sbPrev = prefs.sbVol ?? 0.6; prefs.sbVol = 0; } else prefs.sbVol = prefs.sbPrev || 0.6; savePrefs(); const v = Math.round(prefs.sbVol * 100); $('#sbVolR').value = v; $('#sbVolV').textContent = v + '%'; el.textContent = v ? '🔈' : '🔇'; },
   layoutReset: () => { delete LOOK.sideW; delete LOOK.memW; delete LOOK.callH; delete LOOK.pops; LOOK.zoom = 100; saveLook(); settingsModal('look'); },
   notifPick: (el) => { prefs.notifSound = el.dataset.k; savePrefs(); playNotifSound(el.dataset.k); $$('.soundPick .chip').forEach((x) => x.classList.toggle('on', x === el)); },
   gifMaker: () => openGifMaker(),
