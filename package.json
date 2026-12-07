@@ -1,0 +1,21 @@
+{
+  "name": "huddle",
+  "version": "1.0.0",
+  "description": "Huddle chat server on Cloudflare Workers",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/thefoxssss/huddle.git"
+  },
+  "bugs": {
+    "url": "https://github.com/thefoxssss/huddle/issues"
+  },
+  "homepage": "https://github.com/thefoxssss/huddle#readme",
+  "devDependencies": {
+    "wrangler": "^4.171.0"
+  },
+  "private": true
+}

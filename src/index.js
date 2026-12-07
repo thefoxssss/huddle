@@ -1,0 +1,522 @@
+// Huddle server for Cloudflare Workers.
+// One Durable Object ("Hub") holds everything: SQLite storage for accounts, servers,
+// channels, messages and files, plus hibernating WebSockets for realtime + voice signaling.
+import { DurableObject } from 'cloudflare:workers';
+
+const DEFAULT_DOWNLOAD = 'https://github.com/thefoxssss/huddle/releases/latest/download/Huddle-Setup.exe';
+
+export default {
+  async fetch(req, env) {
+    const p = new URL(req.url).pathname;
+    if (p === '/download') return Response.redirect(env.DOWNLOAD_URL || DEFAULT_DOWNLOAD, 302);
+    if (p === '/ws' || p.startsWith('/api/') || p.startsWith('/f/')) {
+      return env.HUB.get(env.HUB.idFromName('main')).fetch(req);
+    }
+    return env.ASSETS.fetch(req);
+  },
+};
+
+// ---------- helpers ----------
+const MAX_FILE = 25 * 1024 * 1024;
+const CHUNK = 1024 * 1024;
+const COLORS = ['#5865f2', '#eb459e', '#3ddc97', '#fee75c', '#ff5468', '#faa61a', '#00b0f4', '#9b59b6', '#e67e22'];
+const enc = new TextEncoder();
+const b64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const unb64 = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+const rid = (n = 16) => b64(crypto.getRandomValues(new Uint8Array(n)));
+const inviteCode = () => rid(5).replace(/[-_]/g, 'x').slice(0, 7);
+const clean = (s, max) => String(s ?? '').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '').slice(0, max);
+const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' } });
+const now = () => Date.now();
+
+async function hashPw(pw, saltIn) {
+  const salt = saltIn || crypto.getRandomValues(new Uint8Array(16));
+  const key = await crypto.subtle.importKey('raw', enc.encode(pw), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: 100000 }, key, 256);
+  return `pbkdf2$100000$${b64(salt)}$${b64(bits)}`;
+}
+async function checkPw(pw, stored) {
+  const [, , salt, hash] = String(stored).split('$');
+  if (!salt) return false;
+  const again = (await hashPw(pw, unb64(salt))).split('$')[3];
+  return again.length === hash.length && again === hash;
+}
+class UserError extends Error {}
+const fail = (m) => { throw new UserError(m); };
+
+export class Hub extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.sql = ctx.storage.sql;
+    this.migrate();
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
+  }
+  all(q, ...b) { return this.sql.exec(q, ...b).toArray(); }
+  one(q, ...b) { return this.all(q, ...b)[0] || null; }
+  run(q, ...b) { this.sql.exec(q, ...b); }
+
+  migrate() {
+    const stmts = `
+    CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE NOT NULL, display_name TEXT NOT NULL, pw TEXT NOT NULL, avatar TEXT, status TEXT DEFAULT '', color TEXT DEFAULT '#5865f2', created_at INTEGER);
+    CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, user_id INTEGER NOT NULL, created_at INTEGER);
+    CREATE TABLE IF NOT EXISTS files (id TEXT PRIMARY KEY, owner_id INTEGER, name TEXT, mime TEXT, size INTEGER, chunks INTEGER, created_at INTEGER);
+    CREATE TABLE IF NOT EXISTS file_chunks (file_id TEXT NOT NULL, idx INTEGER NOT NULL, data BLOB, PRIMARY KEY (file_id, idx));
+    CREATE TABLE IF NOT EXISTS guilds (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, icon TEXT, owner_id INTEGER NOT NULL, invite_code TEXT UNIQUE NOT NULL, created_at INTEGER);
+    CREATE TABLE IF NOT EXISTS members (guild_id INTEGER NOT NULL, user_id INTEGER NOT NULL, joined_at INTEGER, PRIMARY KEY (guild_id, user_id));
+    CREATE TABLE IF NOT EXISTS channels (id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER, name TEXT NOT NULL, kind TEXT NOT NULL, topic TEXT DEFAULT '', position INTEGER DEFAULT 0, created_at INTEGER);
+    CREATE TABLE IF NOT EXISTS dm_members (channel_id INTEGER NOT NULL, user_id INTEGER NOT NULL, PRIMARY KEY (channel_id, user_id));
+    CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY AUTOINCREMENT, channel_id INTEGER NOT NULL, author_id INTEGER, content TEXT NOT NULL DEFAULT '', reply_to INTEGER, attachments TEXT NOT NULL DEFAULT '[]', edited_at INTEGER, created_at INTEGER);
+    CREATE INDEX IF NOT EXISTS messages_channel_idx ON messages(channel_id, id);
+    CREATE TABLE IF NOT EXISTS reactions (message_id INTEGER NOT NULL, user_id INTEGER NOT NULL, emoji TEXT NOT NULL, PRIMARY KEY (message_id, user_id, emoji));
+    CREATE TABLE IF NOT EXISTS saved_gifs (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, url TEXT NOT NULL, created_at INTEGER, UNIQUE (user_id, url));
+    CREATE TABLE IF NOT EXISTS read_state (user_id INTEGER NOT NULL, channel_id INTEGER NOT NULL, last_read INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (user_id, channel_id))`;
+    for (const s of stmts.split(';').map((x) => x.trim()).filter(Boolean)) this.run(s);
+  }
+
+  // ---------- data shaping ----------
+  pub(u) { return u && { id: u.id, username: u.username, displayName: u.display_name, avatar: u.avatar, status: u.status, color: u.color }; }
+  userById(id) { return this.one('SELECT * FROM users WHERE id=?', id); }
+  userFromToken(token) { return token ? this.one('SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=?', token) : null; }
+  chanOut(c) { return { id: c.id, guildId: c.guild_id, name: c.name, kind: c.kind, topic: c.topic, position: c.position }; }
+  guildOut(g) {
+    return {
+      id: g.id, name: g.name, icon: g.icon, ownerId: g.owner_id, inviteCode: g.invite_code,
+      channels: this.all('SELECT * FROM channels WHERE guild_id=? ORDER BY position, id', g.id).map((c) => this.chanOut(c)),
+      members: this.all('SELECT user_id FROM members WHERE guild_id=? ORDER BY joined_at', g.id).map((m) => m.user_id),
+    };
+  }
+  dmOut(c) {
+    const last = this.one('SELECT max(id) AS m FROM messages WHERE channel_id=?', c.id);
+    return { ...this.chanOut(c), members: this.all('SELECT user_id FROM dm_members WHERE channel_id=?', c.id).map((m) => m.user_id), lastMessageId: last?.m || 0 };
+  }
+  messagesOut(rows) {
+    if (!rows.length) return [];
+    const ids = rows.map((r) => r.id);
+    const ph = ids.map(() => '?').join(',');
+    const reacts = this.all(`SELECT message_id, user_id, emoji FROM reactions WHERE message_id IN (${ph})`, ...ids);
+    const replyIds = rows.map((r) => r.reply_to).filter(Boolean);
+    const replies = replyIds.length ? this.all(`SELECT id, author_id, content, attachments FROM messages WHERE id IN (${replyIds.map(() => '?').join(',')})`, ...replyIds) : [];
+    const rmap = Object.fromEntries(replies.map((r) => [r.id, { id: r.id, authorId: r.author_id, content: r.content.slice(0, 200), hasAttachment: JSON.parse(r.attachments || '[]').length > 0 }]));
+    return rows.map((r) => {
+      const reactions = {};
+      for (const x of reacts) if (x.message_id === r.id) (reactions[x.emoji] ||= []).push(x.user_id);
+      return {
+        id: r.id, channelId: r.channel_id, authorId: r.author_id, content: r.content,
+        replyTo: r.reply_to ? rmap[r.reply_to] || { id: r.reply_to, deleted: true } : null,
+        attachments: JSON.parse(r.attachments || '[]'), reactions, editedAt: r.edited_at, createdAt: r.created_at,
+      };
+    });
+  }
+  msgOut(id) { const r = this.one('SELECT * FROM messages WHERE id=?', id); return r ? this.messagesOut([r])[0] : null; }
+  knownUserIds(meId) {
+    return this.all(`SELECT ? AS id UNION SELECT m2.user_id FROM members m1 JOIN members m2 ON m1.guild_id=m2.guild_id WHERE m1.user_id=?
+      UNION SELECT d2.user_id FROM dm_members d1 JOIN dm_members d2 ON d1.channel_id=d2.channel_id WHERE d1.user_id=?`, meId, meId, meId).map((r) => r.id);
+  }
+  channelAccess(uid, chId) {
+    const c = this.one('SELECT * FROM channels WHERE id=?', chId);
+    if (!c) return null;
+    const ok = c.guild_id ? this.one('SELECT 1 AS x FROM members WHERE guild_id=? AND user_id=?', c.guild_id, uid) : this.one('SELECT 1 AS x FROM dm_members WHERE channel_id=? AND user_id=?', c.id, uid);
+    return ok ? c : null;
+  }
+  channelUsers(c) { return c.guild_id ? this.guildUsers(c.guild_id) : this.all('SELECT user_id FROM dm_members WHERE channel_id=?', c.id).map((r) => r.user_id); }
+  guildUsers(gid) { return this.all('SELECT user_id FROM members WHERE guild_id=?', gid).map((r) => r.user_id); }
+  gifsOf(uid) { return this.all('SELECT id, url FROM saved_gifs WHERE user_id=? ORDER BY id DESC', uid); }
+
+  // ---------- sockets ----------
+  socks() { return this.ctx.getWebSockets().map((ws) => ({ ws, a: ws.deserializeAttachment() || {} })).filter((s) => !s.a.gone); }
+  online(uid) { return this.socks().some((s) => s.a.uid === uid); }
+  send(ws, ev, data) { try { ws.send(JSON.stringify({ t: 'ev', ev, data })); } catch {} }
+  toUsers(uids, ev, data, exceptWs) { const set = new Set(uids); for (const s of this.socks()) if (set.has(s.a.uid) && s.ws !== exceptWs) this.send(s.ws, ev, data); }
+  toChannel(c, ev, data, exceptWs) { this.toUsers(this.channelUsers(c), ev, data, exceptWs); }
+  toGuild(gid, ev, data) { this.toUsers(this.guildUsers(gid), ev, data); }
+  broadcastGuild(gid) { const g = this.one('SELECT * FROM guilds WHERE id=?', gid); if (g) this.toGuild(gid, 'guild:update', this.guildOut(g)); }
+  broadcastUser(uid) { const u = this.userById(uid); if (u) this.toUsers(this.knownUserIds(uid), 'user:update', { ...this.pub(u), online: this.online(uid) }); }
+  voiceList(gid) {
+    const out = {};
+    for (const { a } of this.socks()) if (a.voice && a.voice.guildId === gid) (out[a.voice.channelId] ||= []).push({ socketId: a.sid, userId: a.uid, ...this.vstate(a.voice) });
+    return out;
+  }
+  vstate(v) { return { muted: !!v.muted, deafened: !!v.deafened, video: !!v.video, screen: !!v.screen, camStream: v.camStream || null, screenStream: v.screenStream || null }; }
+  pushVoice(gid) { if (gid) this.toGuild(gid, 'voice:update', { guildId: gid, channels: this.voiceList(gid) }); }
+  callUpdate(chId) {
+    const c = this.one('SELECT * FROM channels WHERE id=?', chId); if (!c || c.guild_id) return;
+    const participants = this.socks().filter((s) => s.a.voice?.channelId === chId).map((s) => s.a.uid);
+    this.toChannel(c, 'call:update', { channelId: chId, participants });
+  }
+  leaveVoice(ws) {
+    const a = ws.deserializeAttachment() || {};
+    if (!a.voice) return;
+    const v = a.voice; a.voice = null; ws.serializeAttachment(a);
+    for (const s of this.socks()) if (s.ws !== ws && s.a.voice?.channelId === v.channelId) this.send(s.ws, 'voice:peer-left', { socketId: a.sid });
+    if (v.guildId) this.pushVoice(v.guildId); else this.callUpdate(v.channelId);
+  }
+
+  // ---------- HTTP ----------
+  async fetch(req) {
+    const url = new URL(req.url);
+    const p = url.pathname;
+    try {
+      if (p === '/ws') return this.openSocket(url.searchParams.get('token'));
+      if (p === '/api/config') return json({ gifSearch: !!this.env.GIPHY_KEY, signupCode: !!this.env.SIGNUP_CODE, maxFileMb: MAX_FILE / 1048576, iceServers: this.iceServers(), downloadReady: true });
+      if (p === '/api/register' && req.method === 'POST') return json(await this.register(await req.json()));
+      if (p === '/api/login' && req.method === 'POST') return json(await this.login(await req.json()));
+      if (p === '/api/upload' && req.method === 'POST') return this.upload(req);
+      if (p === '/api/gifs/search') return this.gifSearch(req, url);
+      const fm = p.match(/^\/f\/([A-Za-z0-9_-]+)/);
+      if (fm) return this.serveFile(fm[1]);
+      return new Response('Not found', { status: 404 });
+    } catch (e) {
+      if (e instanceof UserError) return json({ error: e.message }, 400);
+      console.error(e); return json({ error: 'Server error' }, 500);
+    }
+  }
+  iceServers() {
+    const list = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }];
+    if (this.env.TURN_URL) list.push({ urls: this.env.TURN_URL.split(','), username: this.env.TURN_USER || '', credential: this.env.TURN_PASS || '' });
+    return list;
+  }
+  async register(b) {
+    const username = clean(b.username, 32).trim().toLowerCase();
+    const password = String(b.password || '');
+    if (this.env.SIGNUP_CODE && b.signupCode !== this.env.SIGNUP_CODE) fail('Wrong sign-up code');
+    if (!/^[a-z0-9_.]{2,32}$/.test(username)) fail('Username: 2-32 letters, numbers, _ or .');
+    if (password.length < 6) fail('Password must be at least 6 characters');
+    if (this.one('SELECT 1 AS x FROM users WHERE username=?', username)) fail('That username is taken');
+    const pw = await hashPw(password);
+    if (this.one('SELECT 1 AS x FROM users WHERE username=?', username)) fail('That username is taken');
+    const u = this.one('INSERT INTO users(username, display_name, pw, color, created_at) VALUES(?,?,?,?,?) RETURNING *',
+      username, clean(b.displayName, 32).trim() || username, pw, COLORS[Math.floor(Math.random() * COLORS.length)], now());
+    const token = rid(24);
+    this.run('INSERT INTO sessions(token,user_id,created_at) VALUES(?,?,?)', token, u.id, now());
+    return { token, user: this.pub(u) };
+  }
+  async login(b) {
+    const u = this.one('SELECT * FROM users WHERE username=?', clean(b.username, 32).trim().toLowerCase());
+    if (!u || !(await checkPw(String(b.password || ''), u.pw))) fail('Wrong username or password');
+    const token = rid(24);
+    this.run('INSERT INTO sessions(token,user_id,created_at) VALUES(?,?,?)', token, u.id, now());
+    return { token, user: this.pub(u) };
+  }
+  async upload(req) {
+    const u = this.userFromToken((req.headers.get('Authorization') || '').replace(/^Bearer /, ''));
+    if (!u) return json({ error: 'Not signed in' }, 401);
+    if (Number(req.headers.get('Content-Length') || 0) > MAX_FILE + 100000) return json({ error: `File too big (max ${MAX_FILE / 1048576} MB)` }, 413);
+    const form = await req.formData();
+    const f = form.get('file');
+    if (!f || typeof f === 'string') return json({ error: 'No file' }, 400);
+    if (f.size > MAX_FILE) return json({ error: `File too big (max ${MAX_FILE / 1048576} MB)` }, 413);
+    const buf = new Uint8Array(await f.arrayBuffer());
+    const id = rid(12);
+    const name = clean(f.name, 120).replace(/[\/\\]/g, '_') || 'file';
+    const mime = clean(f.type, 100) || 'application/octet-stream';
+    const chunks = Math.max(1, Math.ceil(buf.length / CHUNK));
+    this.ctx.storage.transactionSync(() => {
+      for (let i = 0; i < chunks; i++) this.run('INSERT INTO file_chunks(file_id, idx, data) VALUES(?,?,?)', id, i, buf.slice(i * CHUNK, (i + 1) * CHUNK).buffer);
+      this.run('INSERT INTO files(id, owner_id, name, mime, size, chunks, created_at) VALUES(?,?,?,?,?,?,?)', id, u.id, name, mime, buf.length, chunks, now());
+    });
+    return json({ id, name, mime, size: buf.length, url: `/f/${id}/${encodeURIComponent(name)}` });
+  }
+  serveFile(id) {
+    const f = this.one('SELECT * FROM files WHERE id=?', id);
+    if (!f) return new Response('Not found', { status: 404 });
+    const inline = /^(image|video|audio)\//.test(f.mime) && f.mime !== 'image/svg+xml';
+    let i = 0;
+    const sql = this.sql;
+    const body = new ReadableStream({
+      pull(ctl) {
+        if (i >= f.chunks) return ctl.close();
+        const row = sql.exec('SELECT data FROM file_chunks WHERE file_id=? AND idx=?', id, i++).toArray()[0];
+        if (!row) return ctl.close();
+        ctl.enqueue(new Uint8Array(row.data));
+      },
+    });
+    return new Response(body, { headers: {
+      'Content-Type': inline ? f.mime : 'application/octet-stream', 'Content-Length': String(f.size),
+      'Content-Disposition': `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(f.name)}`,
+      'Cache-Control': 'public, max-age=31536000, immutable', 'X-Content-Type-Options': 'nosniff',
+    } });
+  }
+  async gifSearch(req, url) {
+    if (!this.userFromToken((req.headers.get('Authorization') || '').replace(/^Bearer /, ''))) return json({ error: 'Not signed in' }, 401);
+    if (!this.env.GIPHY_KEY) return json({ results: [] });
+    try {
+      const q = encodeURIComponent(clean(url.searchParams.get('q'), 80));
+      const r = await fetch(`https://api.giphy.com/v1/gifs/${q ? `search?q=${q}&` : 'trending?'}api_key=${this.env.GIPHY_KEY}&limit=30&rating=pg-13`);
+      const j = await r.json();
+      return json({ results: (j.data || []).map((g) => ({ url: g.images?.original?.url, preview: g.images?.fixed_width?.url })).filter((g) => g.url) });
+    } catch { return json({ results: [] }); }
+  }
+
+  // ---------- WebSocket lifecycle ----------
+  openSocket(token) {
+    const pair = new WebSocketPair();
+    const [client, server] = Object.values(pair);
+    const u = this.userFromToken(token);
+    this.ctx.acceptWebSocket(server);
+    if (!u) { server.close(4001, 'unauthorized'); return new Response(null, { status: 101, webSocket: client }); }
+    const wasOnline = this.online(u.id);
+    const sid = rid(9);
+    server.serializeAttachment({ uid: u.id, sid, voice: null });
+    server.send(JSON.stringify({ t: 'hello', sid }));
+    if (!wasOnline) this.broadcastUser(u.id);
+    return new Response(null, { status: 101, webSocket: client });
+  }
+  async webSocketMessage(ws, raw) {
+    let m; try { m = JSON.parse(raw); } catch { return; }
+    const a = ws.deserializeAttachment(); if (!a?.uid) return;
+    try {
+      const r = await this.handle(ws, a, m.ev, m.data || {});
+      if (m.t === 'req') ws.send(JSON.stringify({ t: 'res', id: m.id, data: r ?? { ok: true } }));
+    } catch (e) {
+      if (!(e instanceof UserError)) console.error(m.ev, e);
+      if (m.t === 'req') ws.send(JSON.stringify({ t: 'res', id: m.id, data: { error: e instanceof UserError ? e.message : 'Something went wrong' } }));
+    }
+  }
+  async webSocketClose(ws, code) { this.gone(ws); try { ws.close(code === 1005 ? 1000 : code, 'bye'); } catch {} }
+  async webSocketError(ws) { this.gone(ws); }
+  gone(ws) {
+    const a = ws.deserializeAttachment(); if (!a?.uid || a.gone) return;
+    this.leaveVoice(ws);
+    a.gone = true; a.voice = null; ws.serializeAttachment(a);
+    if (!this.socks().some((s) => s.ws !== ws && s.a.uid === a.uid && !s.a.gone)) {
+      const u = this.userById(a.uid);
+      if (u) this.toUsers(this.knownUserIds(a.uid), 'user:update', { ...this.pub(u), online: false }, ws);
+    }
+  }
+
+  // ---------- realtime handlers ----------
+  async handle(ws, a, ev, d) {
+    const me = a.uid;
+    switch (ev) {
+      case 'init': {
+        const guilds = this.all('SELECT g.* FROM guilds g JOIN members m ON m.guild_id=g.id WHERE m.user_id=? ORDER BY m.joined_at', me);
+        const dms = this.all('SELECT c.* FROM channels c JOIN dm_members d ON d.channel_id=c.id WHERE d.user_id=?', me);
+        const ids = this.knownUserIds(me);
+        const users = this.all(`SELECT * FROM users WHERE id IN (${ids.map(() => '?').join(',')})`, ...ids).map((u) => ({ ...this.pub(u), online: this.online(u.id) }));
+        const reads = this.all('SELECT channel_id, last_read FROM read_state WHERE user_id=?', me);
+        const lasts = this.all(`SELECT channel_id, max(id) AS m FROM messages WHERE channel_id IN (
+          SELECT c.id FROM channels c JOIN members m ON m.guild_id=c.guild_id WHERE m.user_id=? UNION SELECT channel_id FROM dm_members WHERE user_id=?) GROUP BY channel_id`, me, me);
+        const voice = {}; for (const g of guilds) voice[g.id] = this.voiceList(g.id);
+        return {
+          me: this.pub(this.userById(me)), guilds: guilds.map((g) => this.guildOut(g)), dms: dms.map((c) => this.dmOut(c)), users, voice, gifs: this.gifsOf(me),
+          readState: Object.fromEntries(reads.map((r) => [r.channel_id, r.last_read])), lastMessage: Object.fromEntries(lasts.map((r) => [r.channel_id, r.m])),
+        };
+      }
+      case 'history': {
+        if (!this.channelAccess(me, d.channelId)) fail('No access');
+        const rows = d.before
+          ? this.all('SELECT * FROM messages WHERE channel_id=? AND id<? ORDER BY id DESC LIMIT 50', d.channelId, d.before)
+          : this.all('SELECT * FROM messages WHERE channel_id=? ORDER BY id DESC LIMIT 50', d.channelId);
+        return { messages: this.messagesOut(rows.reverse()), hasMore: rows.length === 50 };
+      }
+      case 'send': {
+        const c = this.channelAccess(me, d.channelId);
+        if (!c || c.kind === 'voice') fail('No access');
+        const content = clean(d.content, 4000).trim();
+        const atts = (Array.isArray(d.attachments) ? d.attachments : []).slice(0, 10).map((x) => ({ url: clean(x.url, 600), name: clean(x.name, 120), mime: clean(x.mime, 100), size: Number(x.size) || 0 }))
+          .filter((x) => x.url.startsWith('/f/') || x.url.startsWith('https://'));
+        if (!content && !atts.length) fail('Empty message');
+        const replyTo = Number(d.replyTo) || null;
+        const row = this.one('INSERT INTO messages(channel_id, author_id, content, reply_to, attachments, created_at) VALUES(?,?,?,?,?,?) RETURNING *', c.id, me, content, replyTo, JSON.stringify(atts), now());
+        const out = this.messagesOut([row])[0];
+        if (!c.guild_id) { const dm = this.dmOut(c); this.toChannel(c, 'dm:update', dm); }
+        this.toChannel(c, 'message', out);
+        this.run('INSERT INTO read_state(user_id, channel_id, last_read) VALUES(?,?,?) ON CONFLICT(user_id, channel_id) DO UPDATE SET last_read=excluded.last_read', me, c.id, out.id);
+        return { message: out };
+      }
+      case 'edit': {
+        const m = this.one('SELECT * FROM messages WHERE id=?', d.messageId);
+        if (!m || m.author_id !== me) fail('You can only edit your own messages');
+        const content = clean(d.content, 4000).trim();
+        if (!content && JSON.parse(m.attachments).length === 0) fail('Empty message');
+        this.run('UPDATE messages SET content=?, edited_at=? WHERE id=?', content, now(), m.id);
+        this.toChannel(this.one('SELECT * FROM channels WHERE id=?', m.channel_id), 'message:update', this.msgOut(m.id));
+        return;
+      }
+      case 'delete': {
+        const m = this.one('SELECT m.*, c.guild_id FROM messages m JOIN channels c ON c.id=m.channel_id WHERE m.id=?', d.messageId);
+        if (!m) return;
+        const g = m.guild_id ? this.one('SELECT owner_id FROM guilds WHERE id=?', m.guild_id) : null;
+        if (m.author_id !== me && g?.owner_id !== me) fail('Not allowed');
+        const c = this.one('SELECT * FROM channels WHERE id=?', m.channel_id);
+        this.run('DELETE FROM reactions WHERE message_id=?', m.id);
+        this.run('DELETE FROM messages WHERE id=?', m.id);
+        this.toChannel(c, 'message:delete', { id: m.id, channelId: m.channel_id });
+        return;
+      }
+      case 'react': {
+        const emoji = clean(d.emoji, 64);
+        const m = this.one('SELECT * FROM messages WHERE id=?', d.messageId);
+        if (!m || !emoji) fail('No access');
+        const c = this.channelAccess(me, m.channel_id); if (!c) fail('No access');
+        if (this.one('SELECT 1 AS x FROM reactions WHERE message_id=? AND user_id=? AND emoji=?', m.id, me, emoji)) this.run('DELETE FROM reactions WHERE message_id=? AND user_id=? AND emoji=?', m.id, me, emoji);
+        else this.run('INSERT INTO reactions VALUES(?,?,?)', m.id, me, emoji);
+        this.toChannel(c, 'message:update', this.msgOut(m.id));
+        return;
+      }
+      case 'typing': { const c = this.channelAccess(me, d.channelId); if (c) this.toChannel(c, 'typing', { channelId: c.id, userId: me }, ws); return; }
+      case 'read': {
+        this.run('INSERT INTO read_state(user_id, channel_id, last_read) VALUES(?,?,?) ON CONFLICT(user_id, channel_id) DO UPDATE SET last_read=MAX(last_read, excluded.last_read)', me, Number(d.channelId) || 0, Number(d.messageId) || 0);
+        return;
+      }
+
+      // servers & channels
+      case 'guild:create': {
+        const name = clean(d.name, 50).trim() || 'My server';
+        const t = now();
+        const g = this.one('INSERT INTO guilds(name, owner_id, invite_code, created_at) VALUES(?,?,?,?) RETURNING *', name, me, inviteCode(), t);
+        this.run('INSERT INTO members VALUES(?,?,?)', g.id, me, t);
+        [['general', 'text'], ['memes', 'text'], ['Lounge', 'voice'], ['Gaming', 'voice']].forEach(([n, k], i) => this.run('INSERT INTO channels(guild_id,name,kind,position,created_at) VALUES(?,?,?,?,?)', g.id, n, k, i, t));
+        return { guild: this.guildOut(g) };
+      }
+      case 'guild:join': {
+        const code = clean(d.code, 100).trim().replace(/^.*\//, '');
+        const g = this.one('SELECT * FROM guilds WHERE invite_code=?', code);
+        if (!g) fail('That invite code doesn\'t exist');
+        this.run('INSERT OR IGNORE INTO members VALUES(?,?,?)', g.id, me, now());
+        this.broadcastGuild(g.id);
+        this.broadcastUser(me);
+        for (const uid of this.guildUsers(g.id)) { const o = this.userById(uid); this.toUsers([me], 'user:update', { ...this.pub(o), online: this.online(uid) }); }
+        return { guild: this.guildOut(g) };
+      }
+      case 'guild:update': {
+        const g = this.ownGuild(me, d.guildId);
+        if (d.name !== undefined) this.run('UPDATE guilds SET name=? WHERE id=?', clean(d.name, 50).trim() || 'Server', g.id);
+        if (d.icon !== undefined) this.run('UPDATE guilds SET icon=? WHERE id=?', d.icon ? clean(d.icon, 300) : null, g.id);
+        this.broadcastGuild(g.id); return;
+      }
+      case 'guild:newInvite': { const g = this.ownGuild(me, d.guildId); this.run('UPDATE guilds SET invite_code=? WHERE id=?', inviteCode(), g.id); this.broadcastGuild(g.id); return; }
+      case 'guild:leave': {
+        const g = this.one('SELECT * FROM guilds WHERE id=?', d.guildId); if (!g) return;
+        if (g.owner_id === me) {
+          this.toGuild(g.id, 'guild:remove', { guildId: g.id });
+          for (const c of this.all('SELECT id FROM channels WHERE guild_id=?', g.id)) this.deleteChannelData(c.id);
+          this.run('DELETE FROM members WHERE guild_id=?', g.id);
+          this.run('DELETE FROM guilds WHERE id=?', g.id);
+        } else {
+          this.run('DELETE FROM members WHERE guild_id=? AND user_id=?', g.id, me);
+          this.toUsers([me], 'guild:remove', { guildId: g.id });
+          this.broadcastGuild(g.id);
+        }
+        return;
+      }
+      case 'channel:create': {
+        this.memberOf(me, d.guildId);
+        const kind = d.kind === 'voice' ? 'voice' : 'text';
+        let name = clean(d.name, 40).trim();
+        if (kind === 'text') name = name.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9\-_]/g, '');
+        if (!name) fail('Give the channel a name');
+        const pos = this.one('SELECT coalesce(max(position),0)+1 AS p FROM channels WHERE guild_id=?', d.guildId).p;
+        this.run('INSERT INTO channels(guild_id,name,kind,position,created_at) VALUES(?,?,?,?,?)', d.guildId, name, kind, pos, now());
+        this.broadcastGuild(d.guildId); return;
+      }
+      case 'channel:update': {
+        const c = this.one('SELECT * FROM channels WHERE id=?', d.channelId);
+        if (!c?.guild_id) fail('Not found');
+        this.memberOf(me, c.guild_id);
+        if (d.name !== undefined) { let n = clean(d.name, 40).trim(); if (c.kind === 'text') n = n.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9\-_]/g, ''); if (n) this.run('UPDATE channels SET name=? WHERE id=?', n, c.id); }
+        if (d.topic !== undefined) this.run('UPDATE channels SET topic=? WHERE id=?', clean(d.topic, 200), c.id);
+        this.broadcastGuild(c.guild_id); return;
+      }
+      case 'channel:delete': {
+        const c = this.one('SELECT * FROM channels WHERE id=?', d.channelId);
+        if (!c?.guild_id) fail('Not found');
+        this.ownGuild(me, c.guild_id);
+        this.deleteChannelData(c.id);
+        this.broadcastGuild(c.guild_id); return;
+      }
+
+      // DMs & people
+      case 'dm:open': {
+        const uid = Number(d.userId);
+        if (uid === me) fail('That\'s you!');
+        if (!this.userById(uid)) fail('User not found');
+        let c = this.one(`SELECT c.* FROM channels c WHERE c.kind='dm' AND EXISTS(SELECT 1 FROM dm_members WHERE channel_id=c.id AND user_id=?) AND EXISTS(SELECT 1 FROM dm_members WHERE channel_id=c.id AND user_id=?)`, me, uid);
+        if (!c) {
+          c = this.one(`INSERT INTO channels(guild_id,name,kind,created_at) VALUES(NULL,'dm','dm',?) RETURNING *`, now());
+          this.run('INSERT INTO dm_members VALUES(?,?),(?,?)', c.id, me, c.id, uid);
+        }
+        const out = this.dmOut(c);
+        this.toUsers([uid], 'dm:update', out);
+        this.toUsers([uid], 'user:update', { ...this.pub(this.userById(me)), online: true });
+        return { dm: out };
+      }
+      case 'user:find': {
+        const u = this.one('SELECT * FROM users WHERE username=?', clean(d.username, 32).trim().toLowerCase().replace(/^@/, ''));
+        if (!u) fail('No one with that username');
+        return { user: { ...this.pub(u), online: this.online(u.id) } };
+      }
+      case 'profile:update': {
+        if (d.displayName !== undefined) this.run('UPDATE users SET display_name=? WHERE id=?', clean(d.displayName, 32).trim() || 'user', me);
+        if (d.avatar !== undefined) this.run('UPDATE users SET avatar=? WHERE id=?', d.avatar ? clean(d.avatar, 300) : null, me);
+        if (d.status !== undefined) this.run('UPDATE users SET status=? WHERE id=?', clean(d.status, 80), me);
+        if (d.color !== undefined && /^#[0-9a-f]{6}$/i.test(d.color)) this.run('UPDATE users SET color=? WHERE id=?', d.color, me);
+        this.broadcastUser(me);
+        return { user: this.pub(this.userById(me)) };
+      }
+      case 'password:change': {
+        const u = this.userById(me);
+        if (!(await checkPw(String(d.oldPassword || ''), u.pw))) fail('Current password is wrong');
+        if (String(d.newPassword || '').length < 6) fail('New password must be at least 6 characters');
+        this.run('UPDATE users SET pw=? WHERE id=?', await hashPw(String(d.newPassword)), me);
+        return;
+      }
+
+      // GIF library
+      case 'gif:save': {
+        const url = clean(d.url, 600);
+        if (!(url.startsWith('/f/') || url.startsWith('https://'))) fail('Bad GIF');
+        this.run('INSERT OR IGNORE INTO saved_gifs(user_id,url,created_at) VALUES(?,?,?)', me, url, now());
+        this.toUsers([me], 'gifs', this.gifsOf(me)); return;
+      }
+      case 'gif:remove': { this.run('DELETE FROM saved_gifs WHERE id=? AND user_id=?', d.id, me); this.toUsers([me], 'gifs', this.gifsOf(me)); return; }
+
+      // voice / video / screen share signaling
+      case 'voice:join': {
+        const c = this.channelAccess(me, d.channelId);
+        if (!c || (c.kind !== 'voice' && c.kind !== 'dm')) fail('Can\'t join that');
+        this.leaveVoice(ws);
+        const peers = this.socks().filter((s) => s.ws !== ws && s.a.voice?.channelId === c.id).map((s) => ({ socketId: s.a.sid, userId: s.a.uid }));
+        const cur = ws.deserializeAttachment();
+        cur.voice = { channelId: c.id, guildId: c.guild_id || null };
+        ws.serializeAttachment(cur);
+        for (const s of this.socks()) if (s.ws !== ws && s.a.voice?.channelId === c.id) this.send(s.ws, 'voice:peer-joined', { socketId: cur.sid, userId: me });
+        if (c.guild_id) this.pushVoice(c.guild_id);
+        else {
+          const others = this.all('SELECT user_id FROM dm_members WHERE channel_id=? AND user_id<>?', c.id, me).map((r) => r.user_id);
+          this.toUsers(others, 'call:ring', { channelId: c.id, from: me });
+          this.callUpdate(c.id);
+        }
+        return { peers };
+      }
+      case 'voice:leave': { this.leaveVoice(ws); return; }
+      case 'voice:state': {
+        const cur = ws.deserializeAttachment(); if (!cur.voice) return;
+        for (const k of ['muted', 'deafened', 'video', 'screen']) if (k in d) cur.voice[k] = !!d[k];
+        for (const k of ['camStream', 'screenStream']) if (k in d) cur.voice[k] = d[k] ? clean(d[k], 80) : null;
+        ws.serializeAttachment(cur);
+        if (cur.voice.guildId) this.pushVoice(cur.voice.guildId);
+        const st = { socketId: cur.sid, userId: me, channelId: cur.voice.channelId, ...this.vstate(cur.voice) };
+        for (const s of this.socks()) if (s.ws !== ws && s.a.voice?.channelId === cur.voice.channelId) this.send(s.ws, 'voice:peer-state', st);
+        return;
+      }
+      case 'voice:signal': {
+        const cur = ws.deserializeAttachment();
+        if (!cur.voice) return;
+        const target = this.socks().find((s) => s.a.sid === d.to);
+        if (!target || target.a.voice?.channelId !== cur.voice.channelId) return;
+        this.send(target.ws, 'voice:signal', { from: cur.sid, userId: me, data: d.data });
+        return;
+      }
+      default: fail('Unknown request');
+    }
+  }
+  ownGuild(me, gid) { const g = this.one('SELECT * FROM guilds WHERE id=?', gid); if (!g || g.owner_id !== me) fail('Only the server owner can do that'); return g; }
+  memberOf(me, gid) { if (!this.one('SELECT 1 AS x FROM members WHERE guild_id=? AND user_id=?', gid, me)) fail('Not a member'); }
+  deleteChannelData(chId) {
+    this.run('DELETE FROM reactions WHERE message_id IN (SELECT id FROM messages WHERE channel_id=?)', chId);
+    this.run('DELETE FROM messages WHERE channel_id=?', chId);
+    this.run('DELETE FROM read_state WHERE channel_id=?', chId);
+    this.run('DELETE FROM channels WHERE id=?', chId);
+  }
+}

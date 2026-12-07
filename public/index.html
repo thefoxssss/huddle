@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Huddle</title>
+<link rel="icon" href="/icon.svg">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;800;900&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box}body{margin:0;min-height:100vh;background:radial-gradient(1200px 700px at 15% 0%,#16392b 0,transparent 60%),radial-gradient(900px 600px at 100% 100%,#1a2140 0,transparent 60%),#0d0f14;color:#e8eaf0;font:17px/1.55 Inter,system-ui,"Segoe UI",sans-serif;display:flex;flex-direction:column}
+a{color:inherit}
+header{display:flex;align-items:center;gap:10px;padding:22px max(5vw,20px);font-weight:900;font-size:22px}
+header svg{width:36px;height:36px}
+main{flex:1;display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);gap:48px;align-items:center;padding:20px max(5vw,20px) 60px;max-width:1240px;margin:0 auto;width:100%}
+h1{font-size:clamp(40px,6vw,66px);line-height:1.02;letter-spacing:-.035em;margin:0 0 18px;font-weight:900;text-wrap:balance}
+h1 em{font-style:normal;color:#3ddc97}
+.lead{color:#a9afc0;font-size:19px;max-width:520px;margin:0 0 30px}
+.btns{display:flex;flex-wrap:wrap;gap:12px}
+.btn{display:inline-flex;align-items:center;gap:10px;padding:15px 24px;border-radius:14px;font-weight:800;text-decoration:none;min-height:52px}
+.btn.p{background:#3ddc97;color:#062014}.btn.s{background:#222734;color:#e8eaf0}
+.btn:hover{filter:brightness(1.08)}
+.btn svg{width:20px;height:20px}
+.invite{margin-top:26px;background:#13161dcc;border:1px solid #2a2f3d;border-radius:16px;padding:18px 20px;max-width:520px}
+.invite b{display:block;font-size:13px;text-transform:uppercase;letter-spacing:.05em;color:#6f768a;margin-bottom:6px}
+.code{display:flex;gap:10px;align-items:center}
+.code span{font:800 26px ui-monospace,Consolas,monospace;letter-spacing:.06em;color:#3ddc97;flex:1}
+.code button{background:#2b3142;color:#e8eaf0;border:0;border-radius:10px;padding:10px 14px;font:700 14px Inter,sans-serif;cursor:pointer;min-height:44px}
+.steps{margin:14px 0 0;padding-left:20px;color:#a9afc0;font-size:15px}
+.note{color:#6f768a;font-size:13px;margin-top:14px}
+.mock{background:#13161d;border:1px solid #2a2f3d;border-radius:20px;box-shadow:0 40px 100px #000a;display:grid;grid-template-columns:56px 150px 1fr;height:420px;overflow:hidden}
+.mock .r{background:#0d0f14;padding:12px 0;display:flex;flex-direction:column;align-items:center;gap:10px}
+.mock .r i{width:36px;height:36px;border-radius:12px;background:#222734;display:block}.mock .r i.on{background:#3ddc97}
+.mock .s{background:#13161d;padding:14px 10px;border-right:1px solid #2a2f3d;font-size:13px;color:#6f768a}
+.mock .s div{padding:5px 8px;border-radius:6px}.mock .s .on{background:#222734;color:#e8eaf0}
+.mock .s .v{padding-left:22px;display:flex;align-items:center;gap:6px;color:#a9afc0}
+.dot{width:16px;height:16px;border-radius:50%;display:inline-block;flex:none}
+.mock .m{background:#191d26;padding:16px;display:flex;flex-direction:column;gap:14px;font-size:14px;overflow:hidden}
+.mock .msg{display:flex;gap:10px}.mock .msg .dot{width:32px;height:32px}
+.mock .msg b{display:block;font-size:13px}
+.mock .gif{width:150px;height:84px;border-radius:10px;background:linear-gradient(135deg,#3ddc97,#00b0f4 60%,#eb459e);margin-top:6px;position:relative}
+.mock .gif::after{content:"GIF";position:absolute;left:8px;bottom:6px;font:900 11px Inter;color:#0008}
+.mock .vc{margin-top:auto;display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.mock .vc div{height:78px;border-radius:10px;background:#0d0f14;display:grid;place-items:center;border:2px solid transparent}
+.mock .vc div.t{border-color:#3ddc97}
+footer{padding:20px;text-align:center;color:#6f768a;font-size:13px}
+@media(max-width:860px){main{grid-template-columns:1fr}.mock{display:none}}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<header><svg viewBox="0 0 40 40"><rect width="40" height="40" rx="12" fill="#3ddc97"/><path d="M11 13h18a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3h-9l-6 5v-5h-3a3 3 0 0 1-3-3v-8a3 3 0 0 1 3-3z" fill="#062014"/><circle cx="16" cy="20" r="2" fill="#3ddc97"/><circle cx="24" cy="20" r="2" fill="#3ddc97"/></svg>Huddle</header>
+<main>
+  <section>
+    <h1 id="h">Your crew's <em>own</em> place to hang out.</h1>
+    <p class="lead">Text channels, DMs, voice chat, video, screen sharing, and a GIF library that remembers your favorites. No ads, no Nitro, just your friends.</p>
+    <div class="btns">
+      <a class="btn p" href="/download" id="dl"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 5.5 10.5 4.4v7.1H3zm0 13 7.5 1.1v-7H3zm8.5 1.2L21 21v-8.4h-9.5zm0-15.4v7.2H21V3z"/></svg>Download for Windows</a>
+      <a class="btn s" href="/app" id="web">Open in browser</a>
+    </div>
+    <div class="invite" id="inv" hidden>
+      <b>You've been invited — your code</b>
+      <div class="code"><span id="code"></span><button id="copy">Copy</button></div>
+      <ol class="steps"><li>Download the app (or open it in your browser)</li><li>Create an account</li><li>Click <b>+</b> → <b>Join</b> and paste the code</li></ol>
+    </div>
+    <p class="note">Windows may show “Windows protected your PC” the first time, since this is a home-made app. Click <b>More info → Run anyway</b>.</p>
+  </section>
+  <div class="mock" aria-hidden="true">
+    <div class="r"><i></i><i class="on"></i><i></i><i></i></div>
+    <div class="s"><div class="on"># general</div><div># memes</div><div># clips</div><div style="margin-top:10px">🔊 Lounge</div><div class="v"><span class="dot" style="background:#eb459e"></span>sam</div><div class="v"><span class="dot" style="background:#00b0f4"></span>jordan</div><div>🔊 Gaming</div></div>
+    <div class="m">
+      <div class="msg"><span class="dot" style="background:#eb459e"></span><div><b style="color:#eb459e">sam</b>who's hopping on tonight?</div></div>
+      <div class="msg"><span class="dot" style="background:#faa61a"></span><div><b style="color:#faa61a">alex</b>me after dinner<div class="gif"></div></div></div>
+      <div class="vc"><div class="t">🎙️ sam</div><div>🖥️ jordan's screen</div></div>
+    </div>
+  </div>
+</main>
+<footer>Huddle · runs on your own server</footer>
+<script>
+{
+  const p = new URLSearchParams(location.search);
+  const code = p.get('invite');
+  if (code && /^[A-Za-z0-9_-]{1,40}$/.test(code)) {
+    document.getElementById('inv').hidden = false;
+    document.getElementById('code').textContent = code;
+    document.getElementById('h').innerHTML = 'You\'re invited to a <em>Huddle</em>.';
+    document.getElementById('web').href = '/app?invite=' + encodeURIComponent(code);
+    document.getElementById('copy').onclick = (e) => { navigator.clipboard?.writeText(code).then(() => { e.target.textContent = 'Copied!'; }).catch(() => {}); };
+  }
+  fetch('/api/config').then(r => r.json()).then(c => { if (!c.downloadReady) { const d = document.getElementById('dl'); d.style.opacity = .5; d.title = 'Coming soon — use the browser version for now'; } }).catch(() => {});
+}
+</script>
+</body>
+</html>
