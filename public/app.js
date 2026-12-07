@@ -32,6 +32,10 @@ const I = {
   vol: svg('<path d="M11 5L6 9H2v6h4l5 4zM15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/>'),
   expand: svg('<path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/>'),
   plus: svg('<path d="M12 5v14M5 12h14"/>'),
+  sound: svg('<path d="M3 10v4a1 1 0 0 0 1 1h3l5 4V5L7 9H4a1 1 0 0 0-1 1z"/><path d="M16 8.5a5 5 0 0 1 0 7"/><path d="M19 12h3M18.5 6.5l2-2M18.5 17.5l2 2"/>'),
+  spark: svg('<path d="M12 3l2.1 5.9L20 11l-5.9 2.1L12 19l-2.1-5.9L4 11l5.9-2.1z"/><path d="M19 3v4M21 5h-4"/>'),
+  palette: svg('<circle cx="13.5" cy="6.5" r="1"/><circle cx="17.5" cy="10.5" r="1"/><circle cx="8.5" cy="7.5" r="1"/><circle cx="6.5" cy="12.5" r="1"/><path d="M12 2a10 10 0 0 0 0 20c1.1 0 2-.9 2-2 0-.5-.2-1-.5-1.3-.3-.4-.5-.8-.5-1.3 0-1.1.9-2 2-2h2.4A5.6 5.6 0 0 0 22 10c0-4.4-4.5-8-10-8z"/>'),
+  group: svg('<circle cx="9" cy="8" r="3.5"/><path d="M2 20a7 7 0 0 1 14 0"/><circle cx="17.5" cy="9.5" r="2.5"/><path d="M16.5 14.2A5.5 5.5 0 0 1 22 19.5"/>'),
   at: svg('<circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-3.9 7.9"/>'),
 };
 
@@ -41,7 +45,7 @@ let socket = null;
 let S = null;
 let CONFIG = { gifSearch: false, iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
 const prefs = Object.assign({ notifyAll: false, sounds: true, micId: '', spkId: '', camId: '', noise: true }, LS.get('huddle_prefs', {}));
-const savePrefs = () => LS.set('huddle_prefs', prefs);
+const savePrefs = () => { LS.set('huddle_prefs', prefs); syncSettings(); };
 
 const api = (ev, data) => new Promise((res) => {
   if (!socket?.connected) return res({ error: 'Not connected yet — try again in a moment' });
@@ -76,7 +80,40 @@ function av(u, opts = {}) {
   const img = safeUrl(u.avatar);
   const dot = opts.dot ? `<span class="dot ${u.online ? 'on' : ''}"></span>` : '';
   const c = /^#[0-9a-f]{6}$/i.test(u.color || '') ? u.color : '#5865f2';
-  return `<div class="av ${opts.cls || ''}" data-speak="${u.id}" style="--c:${c}" ${opts.click ? `data-a="profile" data-uid="${u.id}"` : ''}>${img ? `<img src="${img}" alt="">` : esc(initials(u.displayName))}${dot}</div>`;
+  const deco = u.decoration && /^[a-z0-9-]+$/.test(u.decoration) && !opts.noDeco ? `<span class="deco deco-${u.decoration}"></span>` : '';
+  return `<div class="av ${opts.cls || ''}" data-speak="${u.id}" style="--c:${c}" ${opts.click ? `data-a="profile" data-uid="${u.id}"` : ''}>${img ? `<img src="${img}" alt="">` : esc(initials(u.displayName))}${deco}${dot}</div>`;
+}
+const hexOk = (x) => /^#[0-9a-f]{6}$/i.test(x || '');
+// Display name with the person's chosen name effect
+function nameHtml(u, extra = '') {
+  const st = u.theme?.nameStyle || 'solid';
+  const a = hexOk(u.theme?.a) ? u.theme.a : (hexOk(u.color) ? u.color : '#e8eaf0'), b = hexOk(u.theme?.b) ? u.theme.b : '#ffffff';
+  return `<span class="uname ns-${st}" style="--na:${a};--nb:${b};color:${hexOk(u.color) ? u.color : 'inherit'}" ${extra}>${esc(u.displayName)}</span>`;
+}
+const isPrivate = (c) => c && (c.kind === 'dm' || c.kind === 'group');
+function chanTitle(c) {
+  if (!c) return '';
+  if (c.kind === 'dm') return dmOther(c).displayName;
+  if (c.kind === 'group') return c.name || c.members.filter((x) => x !== S.me.id).map((x) => user(x).displayName).join(', ') || 'Just you';
+  return c.name;
+}
+function groupAv(c, size = '') {
+  const icon = safeUrl(c.icon);
+  if (icon) return `<div class="av ${size}" style="--c:#2b3142"><img src="${icon}" alt=""></div>`;
+  const others = c.members.filter((x) => x !== S.me.id).slice(0, 2).map(user);
+  return `<div class="av gav ${size}" style="--c:#2b3142">${others.map((u, i) => `<span class="gp gp${i}" style="--c:${hexOk(u.color) ? u.color : '#5865f2'}">${safeUrl(u.avatar) ? `<img src="${safeUrl(u.avatar)}" alt="">` : esc(initials(u.displayName))}</span>`).join('') || I.group}</div>`;
+}
+const chanAv = (c, opts = {}) => c.kind === 'group' ? groupAv(c, opts.cls || '') : av(dmOther(c), opts);
+function emojiMap() {
+  const m = new Map();
+  if (!S) return m;
+  for (const g of S.guilds.values()) for (const e of g.emojis || []) if (!m.has(e.name)) m.set(e.name, e.url);
+  return m;
+}
+function emojiHtml(e) {
+  const mm = /^:([a-z0-9_]{2,32}):$/.exec(e || '');
+  if (mm) { const url = emojiMap().get(mm[1]); if (url) return `<img class="cemoji" src="${safeUrl(url)}" alt=":${mm[1]}:" title=":${mm[1]}:">`; }
+  return esc(e);
 }
 const timeOf = (d) => new Date(d).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 function stamp(d) {
@@ -106,11 +143,274 @@ function fmt(text) {
     return u ? `${pre}<span class="men" data-a="profile" data-uid="${u.id}">@${esc(u.displayName)}</span>` : m;
   });
   if (/(^|\s)@everyone\b/.test(s)) s = s.replace(/(^|\s)@everyone\b/g, '$1<span class="men">@everyone</span>');
+  const em = emojiMap();
+  if (em.size) s = s.replace(/:([a-z0-9_]{2,32}):/g, (m0, n) => em.has(n) ? `<img class="cemoji" src="${safeUrl(em.get(n))}" alt=":${n}:" title=":${n}:">` : m0);
   return s.replace(/\u0000(\d+)\u0000/g, (_, i) => keep[i]);
 }
 const mentionsMe = (m) => m.authorId !== S.me.id && (new RegExp(`(^|[^\\w])@${S.me.username.replace(/\./g, '\\.')}\\b`, 'i').test(m.content) || /(^|\s)@everyone\b/.test(m.content) || m.replyTo?.authorId === S.me.id);
+const onlyCustomEmoji = (t) => { const em = emojiMap(); const parts = t.trim().split(/\s+/); return parts.length <= 6 && parts.every((p) => /^:([a-z0-9_]{2,32}):$/.test(p) && em.has(p.slice(1, -1))); };
 const onlyEmoji = (t) => t.length <= 24 && /^(\p{Extended_Pictographic}|\p{Emoji_Component}|\s|‍|️)+$/u.test(t) && /\p{Extended_Pictographic}/u.test(t);
 const gifLink = (t) => /^https:\/\/\S+\.(gif|webp)(\?\S*)?$/i.test(t.trim()) || /^https:\/\/media\d*\.giphy\.com\/\S+$/i.test(t.trim());
+
+
+// =====================================================================
+// Appearance (themes, fonts, density…) — synced to your account
+// =====================================================================
+const PRESETS = {
+  midnight: { name: 'Midnight', bg0: '#0d0f14', bg1: '#13161d', bg2: '#191d26', bg3: '#222734', bg4: '#2b3142', line: '#2a2f3d', ink: '#e8eaf0', ink2: '#a9afc0', ink3: '#6f768a', acc: '#3ddc97' },
+  amoled: { name: 'AMOLED', bg0: '#000000', bg1: '#050505', bg2: '#0a0a0a', bg3: '#161616', bg4: '#222222', line: '#1c1c1c', ink: '#f2f2f2', ink2: '#a8a8a8', ink3: '#6a6a6a', acc: '#3ddc97' },
+  light: { name: 'Daylight', bg0: '#e7e9ee', bg1: '#f3f4f7', bg2: '#ffffff', bg3: '#e9ebf0', bg4: '#d9dce4', line: '#dde0e7', ink: '#1a1d24', ink2: '#4b5262', ink3: '#7b8293', acc: '#11a86b' },
+  neon: { name: 'Neon', bg0: '#08030f', bg1: '#100720', bg2: '#160b2b', bg3: '#22123f', bg4: '#2e1a52', line: '#2b1748', ink: '#f5ecff', ink2: '#c4b2e4', ink3: '#8a77ad', acc: '#ff2bd6' },
+  sunset: { name: 'Sunset', bg0: '#140b0d', bg1: '#1d1013', bg2: '#251519', bg3: '#341d22', bg4: '#45272d', line: '#3a2127', ink: '#ffeee6', ink2: '#e0b8ab', ink3: '#a8807a', acc: '#ff7a45' },
+  ocean: { name: 'Ocean', bg0: '#050d18', bg1: '#0a1626', bg2: '#0e1d33', bg3: '#142a47', bg4: '#1b375c', line: '#18304f', ink: '#e6f3ff', ink2: '#a5c3e0', ink3: '#6c8bab', acc: '#38bdf8' },
+  forest: { name: 'Forest', bg0: '#070d09', bg1: '#0c150f', bg2: '#111d15', bg3: '#192b1f', bg4: '#22392a', line: '#1d3224', ink: '#ecf7ee', ink2: '#aec8b4', ink3: '#76917c', acc: '#a3e635' },
+  candy: { name: 'Candy', bg0: '#1a0f1c', bg1: '#241428', bg2: '#2d1932', bg3: '#3d2244', bg4: '#4e2c57', line: '#432649', ink: '#fff0fb', ink2: '#e5bfe0', ink3: '#ab86a6', acc: '#ff8fd8' },
+  crimson: { name: 'Crimson', bg0: '#0c0506', bg1: '#140809', bg2: '#1b0b0d', bg3: '#2a1114', bg4: '#3a171b', line: '#2f1316', ink: '#ffeaea', ink2: '#d9a9a9', ink3: '#9c6e6e', acc: '#ff3b4f' },
+  gold: { name: 'Royal', bg0: '#0b0a12', bg1: '#12111d', bg2: '#181726', bg3: '#242238', bg4: '#302d4a', line: '#29273f', ink: '#f6f1e2', ink2: '#cfc5a8', ink3: '#8f876f', acc: '#f5c542' },
+};
+const FONTS = { Inter: 'Inter', 'Space Grotesk': 'Space+Grotesk:wght@400;500;600;700', Nunito: 'Nunito:wght@400;600;700;800', Poppins: 'Poppins:wght@400;500;600;700', 'JetBrains Mono': 'JetBrains+Mono:wght@400;600;700', Outfit: 'Outfit:wght@400;500;600;700', 'Comic Neue': 'Comic+Neue:wght@400;700', 'Press Start 2P': 'Press+Start+2P' };
+const CHAT_BGS = { none: '', aurora: 'radial-gradient(900px 500px at 10% 0%, color-mix(in srgb, var(--acc) 22%, transparent), transparent 60%), radial-gradient(700px 500px at 100% 100%, #6d28d933, transparent 60%)', grid: 'linear-gradient(color-mix(in srgb, var(--ink) 5%, transparent) 1px, transparent 1px) 0 0/28px 28px, linear-gradient(90deg, color-mix(in srgb, var(--ink) 5%, transparent) 1px, transparent 1px) 0 0/28px 28px', stars: 'radial-gradient(1.5px 1.5px at 20px 30px, #fff8, transparent), radial-gradient(1px 1px at 120px 80px, #fff6, transparent), radial-gradient(1.5px 1.5px at 200px 160px, #fff7, transparent), radial-gradient(1px 1px at 60px 200px, #fff5, transparent) 0 0/240px 240px', dusk: 'linear-gradient(180deg, color-mix(in srgb, var(--acc) 14%, transparent), transparent 55%)' };
+const DECOS = [['', 'None'], ['neon', 'Neon ring'], ['rainbow', 'Rainbow'], ['fire', 'Fire'], ['frost', 'Frost'], ['sparkle', 'Sparkles'], ['orbit', 'Orbit'], ['glitch', 'Glitch'], ['crown', 'Crown'], ['hearts', 'Hearts'], ['halo', 'Halo'], ['pulse', 'Pulse']];
+const NAME_STYLES = [['solid', 'Solid'], ['gradient', 'Gradient'], ['glow', 'Glow'], ['rainbow', 'Rainbow'], ['neon', 'Neon flicker'], ['fire', 'Fire']];
+const LOOK_DEFAULT = { preset: 'midnight', accent: '', font: 'Inter', size: 15, density: 'cozy', radius: 12, anim: true, avShape: 'circle', chatBg: 'none', chatImg: '', chatDim: 70, css: '' };
+let LOOK = { ...LOOK_DEFAULT, ...LS.get('huddle_look', {}) };
+function contrastInk(hex) { const n = parseInt(hex.slice(1), 16); const L = (0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255; return L > 0.6 ? '#0b0d12' : '#ffffff'; }
+function applyLook() {
+  const p = PRESETS[LOOK.preset] || PRESETS.midnight, r = document.documentElement;
+  for (const k of ['bg0', 'bg1', 'bg2', 'bg3', 'bg4', 'line', 'ink', 'ink2', 'ink3']) r.style.setProperty('--' + k, p[k]);
+  const acc = hexOk(LOOK.accent) ? LOOK.accent : p.acc;
+  r.style.setProperty('--acc', acc); r.style.setProperty('--accInk', contrastInk(acc));
+  r.style.setProperty('--fs', (LOOK.size || 15) + 'px');
+  r.style.setProperty('--rad', (LOOK.radius ?? 12) + 'px');
+  const f = FONTS[LOOK.font] ? LOOK.font : 'Inter';
+  if (f !== 'Inter' && !document.getElementById('font-' + f)) { const l = document.createElement('link'); l.id = 'font-' + f; l.rel = 'stylesheet'; l.href = `https://fonts.googleapis.com/css2?family=${FONTS[f]}&display=swap`; document.head.append(l); }
+  r.style.setProperty('--font', `"${f}", Inter, system-ui, "Segoe UI", sans-serif`);
+  r.dataset.density = LOOK.density; r.dataset.anim = LOOK.anim ? 'on' : 'off'; r.dataset.avshape = LOOK.avShape; r.dataset.light = LOOK.preset === 'light' ? '1' : '';
+  const img = safeUrl(LOOK.chatImg);
+  const dim = (LOOK.chatDim ?? 70) / 100;
+  r.style.setProperty('--chatbg', img ? `linear-gradient(color-mix(in srgb, var(--bg2) ${Math.round(dim * 100)}%, transparent), color-mix(in srgb, var(--bg2) ${Math.round(dim * 100)}%, transparent)), url("${img}") center/cover fixed` : (CHAT_BGS[LOOK.chatBg] || 'none'));
+  let st = document.getElementById('userCss'); if (!st) { st = document.createElement('style'); st.id = 'userCss'; document.head.append(st); }
+  st.textContent = String(LOOK.css || '').slice(0, 8000);
+  document.querySelector('meta[name=theme-color]')?.setAttribute('content', p.bg0);
+}
+let syncT = 0;
+function syncSettings() {
+  clearTimeout(syncT);
+  syncT = setTimeout(() => { if (socket?.connected) api('settings:save', { settings: { look: LOOK, prefs: { notifyAll: prefs.notifyAll, sounds: prefs.sounds, noise: prefs.noise, outVol: prefs.outVol, sbVol: prefs.sbVol, shareQ: prefs.shareQ } } }); }, 800);
+}
+function saveLook() { LS.set('huddle_look', LOOK); applyLook(); syncSettings(); }
+applyLook();
+
+function lookTabHtml() {
+  const p = PRESETS[LOOK.preset] || PRESETS.midnight;
+  return `<h4 class="tabTitle">Theme</h4><div class="presets">${Object.entries(PRESETS).map(([k, t]) => `<button class="preset ${LOOK.preset === k ? 'on' : ''}" data-a="lookPreset" data-k="${k}" style="--p0:${t.bg0};--p1:${t.bg2};--p2:${t.bg4};--pa:${t.acc}"><i></i><span>${t.name}</span></button>`).join('')}</div>
+    <div class="row2"><label class="field"><span>Accent color</span><div class="copyRow"><input type="color" class="colorIn" id="lkAcc" value="${hexOk(LOOK.accent) ? LOOK.accent : p.acc}"><button class="btn ghost sm" data-a="lookAccReset">Theme default</button></div></label>
+    <label class="field"><span>Font</span><select class="input" id="lkFont">${Object.keys(FONTS).map((f) => `<option ${LOOK.font === f ? 'selected' : ''}>${f}</option>`).join('')}</select></label></div>
+    <div class="row2"><label class="field"><span>Chat text size <b id="lkSizeV">${LOOK.size}px</b></span><input type="range" min="12" max="22" id="lkSize" value="${LOOK.size}"></label>
+    <label class="field"><span>Roundness <b id="lkRadV">${LOOK.radius}px</b></span><input type="range" min="0" max="24" id="lkRad" value="${LOOK.radius}"></label></div>
+    <div class="row2"><label class="field"><span>Message layout</span><div class="seg">${[['cozy', 'Cozy'], ['compact', 'Compact']].map(([k, l]) => `<button class="${LOOK.density === k ? 'on' : ''}" data-a="lookSet" data-key="density" data-v="${k}">${l}</button>`).join('')}</div></label>
+    <label class="field"><span>Avatar shape</span><div class="seg">${[['circle', 'Circle'], ['squircle', 'Squircle'], ['square', 'Square']].map(([k, l]) => `<button class="${LOOK.avShape === k ? 'on' : ''}" data-a="lookSet" data-key="avShape" data-v="${k}">${l}</button>`).join('')}</div></label></div>
+    <label class="check"><input type="checkbox" id="lkAnim" ${LOOK.anim ? 'checked' : ''}> Animations (message pop-ins, glows, effects)</label>
+    <hr class="s"><h4 class="tabTitle">Chat background</h4><div class="bgs">${Object.keys(CHAT_BGS).map((k) => `<button class="bgOpt ${!LOOK.chatImg && LOOK.chatBg === k ? 'on' : ''}" data-a="lookBg" data-k="${k}" style="background:${CHAT_BGS[k] || 'var(--bg2)'}, var(--bg2)">${k}</button>`).join('')}<button class="bgOpt ${LOOK.chatImg ? 'on' : ''}" data-a="lookBgImg" style="${safeUrl(LOOK.chatImg) ? `background:url('${safeUrl(LOOK.chatImg)}') center/cover` : ''}">${LOOK.chatImg ? 'your image' : '+ image'}</button></div>
+    ${LOOK.chatImg ? `<label class="field" style="margin-top:12px"><span>Image dimming <b id="lkDimV">${LOOK.chatDim}%</b></span><input type="range" min="0" max="95" id="lkDim" value="${LOOK.chatDim}"></label>` : ''}
+    <hr class="s"><details><summary class="tabTitle" style="cursor:pointer">Advanced: custom CSS</summary><p class="muted">Only changes how Huddle looks for you. Example: <code>.msg .mc { letter-spacing: .02em }</code></p><textarea class="input" id="lkCss" rows="5" spellcheck="false" style="font:13px ui-monospace,Consolas,monospace">${esc(LOOK.css)}</textarea></details>
+    <div class="acts" style="justify-content:flex-start"><button class="btn ghost" data-a="lookReset">Reset appearance</button></div>`;
+}
+function bindLookTab(w) {
+  $('#lkAcc', w).oninput = (e) => { LOOK.accent = e.target.value; saveLook(); };
+  $('#lkFont', w).onchange = (e) => { LOOK.font = e.target.value; saveLook(); };
+  $('#lkSize', w).oninput = (e) => { LOOK.size = +e.target.value; $('#lkSizeV').textContent = e.target.value + 'px'; saveLook(); };
+  $('#lkRad', w).oninput = (e) => { LOOK.radius = +e.target.value; $('#lkRadV').textContent = e.target.value + 'px'; saveLook(); };
+  $('#lkAnim', w).onchange = (e) => { LOOK.anim = e.target.checked; saveLook(); };
+  const dim = $('#lkDim', w); if (dim) dim.oninput = (e) => { LOOK.chatDim = +e.target.value; $('#lkDimV').textContent = e.target.value + '%'; saveLook(); };
+  const css = $('#lkCss', w); let t = 0; css.oninput = () => { clearTimeout(t); t = setTimeout(() => { LOOK.css = css.value; saveLook(); }, 400); };
+}
+
+// =====================================================================
+// Profile (banner, bio, colors, decoration, name effect)
+// =====================================================================
+function profileCardHtml(u) {
+  const a = hexOk(u.theme?.a) ? u.theme.a : (hexOk(u.color) ? u.color : '#5865f2');
+  const b = hexOk(u.theme?.b) ? u.theme.b : 'var(--bg1)';
+  const ban = safeUrl(u.banner);
+  return `<div class="pcard" style="--pa:${a};--pb:${b}"><div class="banner" style="${ban ? `background:url('${ban}') center/cover` : `background:linear-gradient(135deg, ${a}, ${b})`}"></div>
+    <div class="body">${av(u, { dot: true })}<h4>${nameHtml(u)}</h4><div class="u">@${esc(u.username)}</div>
+    ${u.status ? `<div class="s">${esc(u.status)}</div>` : ''}${u.bio ? `<div class="bio"><b>About me</b><p>${fmt(u.bio)}</p></div>` : ''}</div></div>`;
+}
+let draftProfile = null;
+function profileTabHtml(me) {
+  draftProfile = { displayName: me.displayName, status: me.status || '', bio: me.bio || '', color: me.color, banner: me.banner || null, avatar: me.avatar || null, decoration: me.decoration || '', theme: { a: me.theme?.a || me.color || '#5865f2', b: me.theme?.b || '#13161d', nameStyle: me.theme?.nameStyle || 'solid' } };
+  return `<div class="profGrid"><div>
+    <div class="avEdit">${av(me)}<div class="btnRow"><button class="btn ghost sm" data-a="avatarUp">Avatar</button><button class="btn ghost sm" data-a="bannerUp">Banner</button>${me.avatar ? '<button class="btn ghost sm" data-a="avatarRm">Remove avatar</button>' : ''}${me.banner ? '<button class="btn ghost sm" data-a="bannerRm">Remove banner</button>' : ''}</div></div>
+    <p class="muted" style="margin-top:-8px">GIFs work: animated avatars and banners are free here.</p>
+    <label class="field"><span>Display name</span><input class="input" id="pfName" maxlength="32" value="${esc(me.displayName)}"></label>
+    <label class="field"><span>Status</span><input class="input" id="pfStatus" maxlength="80" value="${esc(me.status || '')}" placeholder="🎮 Playing something? Busy?"></label>
+    <label class="field"><span>About me</span><textarea class="input" id="pfBio" maxlength="300" rows="3" placeholder="Tell your friends something">${esc(me.bio || '')}</textarea></label>
+    <div class="row2"><label class="field"><span>Profile color 1</span><input type="color" class="colorIn" id="pfA" value="${draftProfile.theme.a}"></label><label class="field"><span>Profile color 2</span><input type="color" class="colorIn" id="pfB" value="${hexOk(draftProfile.theme.b) ? draftProfile.theme.b : '#13161d'}"></label></div>
+    <label class="field"><span>Name color</span><div class="swatches">${['#5865f2', '#eb459e', '#3ddc97', '#fee75c', '#ff5468', '#faa61a', '#00b0f4', '#9b59b6', '#e67e22', '#e8eaf0'].map((c) => `<button type="button" class="sw ${me.color === c ? 'on' : ''}" style="background:${c}" data-a="pfColor" data-c="${c}" title="${c}"></button>`).join('')}<input type="color" class="colorIn small" id="pfColor" value="${hexOk(me.color) ? me.color : '#5865f2'}" title="Custom color"></div></label>
+    <label class="field"><span>Name effect</span><div class="chips">${NAME_STYLES.map(([k, l]) => `<button class="chip ${draftProfile.theme.nameStyle === k ? 'on' : ''}" data-a="pfNameStyle" data-k="${k}">${l}</button>`).join('')}</div></label>
+    <label class="field"><span>Avatar decoration</span><div class="decos">${DECOS.map(([k, l]) => `<button class="decoOpt ${draftProfile.decoration === k ? 'on' : ''}" data-a="pfDeco" data-k="${k}" title="${l}">${av({ ...me, decoration: k || null })}<span>${l}</span></button>`).join('')}</div></label>
+    <button class="btn" data-a="pfSave">Save profile</button>
+  </div><div class="previewCol"><div class="tabTitle">Preview</div><div id="pfPreview" class="pfPreview"></div></div></div>`;
+}
+function renderProfilePreview() {
+  const me = S.users.get(S.me.id) || S.me;
+  const u = { ...me, ...draftProfile, theme: { ...draftProfile.theme } };
+  const el = $('#pfPreview'); if (el) el.innerHTML = profileCardHtml(u);
+}
+function bindProfileTab(w) {
+  const upd = () => {
+    draftProfile.displayName = $('#pfName', w).value; draftProfile.status = $('#pfStatus', w).value; draftProfile.bio = $('#pfBio', w).value;
+    draftProfile.theme.a = $('#pfA', w).value; draftProfile.theme.b = $('#pfB', w).value; renderProfilePreview();
+  };
+  for (const id of ['#pfName', '#pfStatus', '#pfBio', '#pfA', '#pfB']) $(id, w).oninput = upd;
+  $('#pfColor', w).oninput = (e) => { draftProfile.color = e.target.value; renderProfilePreview(); };
+  renderProfilePreview();
+}
+async function saveProfile() {
+  const d = draftProfile; if (!d) return;
+  const r = await call('profile:update', { displayName: d.displayName, status: d.status, bio: d.bio, color: d.color, decoration: d.decoration || null, theme: d.theme });
+  if (r.user) { toast('Profile saved ✨'); S.users.set(S.me.id, { ...S.users.get(S.me.id), ...r.user, online: true }); }
+}
+
+// =====================================================================
+// Effects: confetti / fireworks / hearts / snow + super reaction bursts
+// =====================================================================
+function runEffect(kind) {
+  if (!LOOK.anim) return;
+  const cv = document.createElement('canvas'); cv.className = 'fxCanvas'; document.body.append(cv);
+  const dpr = Math.min(2, devicePixelRatio || 1); cv.width = innerWidth * dpr; cv.height = innerHeight * dpr;
+  const g = cv.getContext('2d'); g.scale(dpr, dpr);
+  const W = innerWidth, H = innerHeight, cols = ['#3ddc97', '#ff5468', '#fee75c', '#00b0f4', '#eb459e', '#faa61a', '#9b59b6', getComputedStyle(document.documentElement).getPropertyValue('--acc').trim() || '#fff'];
+  const P = []; const rnd = (a, b) => a + Math.random() * (b - a);
+  const add = (n, fn) => { for (let i = 0; i < n; i++) P.push(fn(i)); };
+  if (kind === 'confetti') add(180, () => ({ x: rnd(0, W), y: rnd(-H * 0.6, -10), vx: rnd(-1.5, 1.5), vy: rnd(2, 5), r: rnd(0, 6.28), vr: rnd(-0.2, 0.2), w: rnd(6, 11), h: rnd(3, 6), c: cols[Math.floor(rnd(0, cols.length))], t: 'rect' }));
+  if (kind === 'snow') add(140, () => ({ x: rnd(0, W), y: rnd(-H, 0), vx: rnd(-0.6, 0.6), vy: rnd(0.8, 2.2), s: rnd(1.5, 4.5), c: '#ffffff', t: 'dot' }));
+  if (kind === 'hearts') add(60, () => ({ x: rnd(0, W), y: H + rnd(0, H * 0.5), vx: rnd(-0.5, 0.5), vy: -rnd(1.8, 4), s: rnd(16, 34), t: 'txt', ch: ['💖', '💕', '❤️', '💗', '💘'][Math.floor(rnd(0, 5))] }));
+  if (kind === 'fireworks') for (let b = 0; b < 6; b++) { const cx = rnd(W * 0.15, W * 0.85), cy = rnd(H * 0.15, H * 0.5), c = cols[b % cols.length], d = b * 18; add(60, (i) => { const a = (i / 60) * 6.28, sp = rnd(2, 5.5); return { x: cx, y: cy, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, s: 2.4, c, t: 'spark', delay: d, life: 1 }; }); }
+  let f = 0;
+  const step = () => {
+    f++; g.clearRect(0, 0, W, H);
+    for (const p of P) {
+      if (p.delay && f < p.delay) continue;
+      if (p.t === 'spark') { p.vy += 0.05; p.vx *= 0.985; p.vy *= 0.985; p.life -= 0.012; } else if (p.t === 'rect') { p.vy += 0.03; p.r += p.vr; }
+      p.x += p.vx; p.y += p.vy;
+      if (p.t === 'rect') { g.save(); g.translate(p.x, p.y); g.rotate(p.r); g.fillStyle = p.c; g.fillRect(-p.w / 2, -p.h / 2, p.w, p.h); g.restore(); }
+      else if (p.t === 'dot') { g.fillStyle = p.c; g.globalAlpha = 0.85; g.beginPath(); g.arc(p.x + Math.sin((f + p.s * 40) / 30) * 1.5, p.y, p.s, 0, 6.28); g.fill(); g.globalAlpha = 1; }
+      else if (p.t === 'txt') { g.font = `${p.s}px serif`; g.fillText(p.ch, p.x, p.y); }
+      else if (p.t === 'spark' && p.life > 0) { g.globalAlpha = Math.max(0, p.life); g.fillStyle = p.c; g.beginPath(); g.arc(p.x, p.y, p.s, 0, 6.28); g.fill(); g.globalAlpha = 1; }
+    }
+    if (f < 260) requestAnimationFrame(step); else cv.remove();
+  };
+  requestAnimationFrame(step);
+}
+function burstAt(messageId, emoji) {
+  if (!LOOK.anim) return;
+  const m = document.getElementById('m' + messageId); if (!m) return;
+  const r = (m.querySelector('.reacts') || m).getBoundingClientRect();
+  const layer = document.createElement('div'); layer.className = 'burstLayer'; layer.style.left = (r.left + 30) + 'px'; layer.style.top = (r.top + r.height / 2) + 'px';
+  const inner = emojiHtml(emoji);
+  for (let i = 0; i < 16; i++) {
+    const s = document.createElement('span'); s.className = 'burstP'; s.innerHTML = inner;
+    const a = (i / 16) * Math.PI * 2, d = 60 + Math.random() * 70;
+    s.style.setProperty('--dx', Math.cos(a) * d + 'px'); s.style.setProperty('--dy', Math.sin(a) * d - 30 + 'px'); s.style.animationDelay = (Math.random() * 0.12) + 's';
+    layer.append(s);
+  }
+  const ring = document.createElement('i'); ring.className = 'burstRing'; layer.append(ring);
+  document.body.append(layer); setTimeout(() => layer.remove(), 1400);
+  m.classList.add('superHit'); setTimeout(() => m.classList.remove('superHit'), 900);
+}
+
+// =====================================================================
+// Soundboard
+// =====================================================================
+function playSound(url, label) {
+  if (V.deafened || !safeUrl(url)) return;
+  const a = new Audio(url); a.volume = Math.min(1, prefs.sbVol ?? 0.6);
+  if (prefs.spkId && a.setSinkId) a.setSinkId(prefs.spkId).catch(() => {});
+  a.play().catch(() => {});
+  if (label) { const t = document.createElement('div'); t.className = 'toast sbToast'; t.textContent = label; $('#toasts').append(t); setTimeout(() => t.remove(), 2500); }
+}
+function soundPop() {
+  $('#sbPop')?.remove();
+  const g = S.guilds.get(V.guildId); if (!g) return;
+  const stage = $('#stage'); if (!stage) return;
+  const p = document.createElement('div'); p.className = 'pop sbPop'; p.id = 'sbPop';
+  p.innerHTML = `<div class="popHead"><b style="flex:1">Soundboard</b><button class="btn ghost sm" data-a="soundUp">+ Add sound</button></div>
+    <div class="sbGrid">${(g.sounds || []).map((x) => `<button class="sbBtn" data-a="soundPlay" data-id="${x.id}"><span>${esc(x.emoji || '🔊')}</span>${esc(x.name)}</button>`).join('') || '<div class="gifEmpty">No sounds yet.<br>Add an airhorn, a bruh, a rimshot… anyone in voice hears it.</div>'}</div>`;
+  stage.append(p);
+}
+function soundAddModal() {
+  const gid = V.guildId || S.view.guildId; if (!gid) return;
+  pickFiles('audio/*', false, async ([f]) => {
+    if (!f) return;
+    if (f.size > 2 * 1048576) return toast('Keep sounds under 2 MB (a few seconds)');
+    let up; try { up = await uploadFile(f); } catch (e) { return toast(e.message); }
+    const w = modal(`<h3>Add to soundboard</h3><p class="sub">${esc(f.name)}</p><form id="sbForm"><div class="row2"><label class="field"><span>Name</span><input class="input" id="sbName" maxlength="30" value="${esc(f.name.replace(/\.[a-z0-9]+$/i, '').slice(0, 30))}"></label><label class="field"><span>Emoji</span><input class="input" id="sbEmoji" maxlength="8" value="🔊"></label></div>
+      <div class="acts"><button type="button" class="btn ghost" data-a="soundPreview" data-url="${safeUrl(up.url)}">▶ Preview</button><button type="button" class="btn ghost" data-a="closeModal">Cancel</button><button class="btn">Add</button></div></form>`);
+    $('#sbForm', w).onsubmit = async (e) => { e.preventDefault(); const r = await call('sound:add', { guildId: gid, name: $('#sbName').value, emoji: $('#sbEmoji').value, url: up.url }); if (!r.error) { closeModal(); toast('Sound added 🔊'); } };
+  });
+}
+function emojiAddFlow() {
+  const gid = S.view.guildId; if (!gid) return;
+  pickFiles('image/png,image/gif,image/webp,image/jpeg', true, async (files) => {
+    for (const f of files) {
+      if (f.size > 1048576) { toast(`${f.name}: emoji must be under 1 MB`); continue; }
+      let up; try { up = await uploadFile(f); } catch (e) { toast(e.message); continue; }
+      const name = f.name.replace(/\.[a-z0-9]+$/i, '').toLowerCase().replace(/[^a-z0-9_]/g, '_').replace(/^_+|_+$/g, '').slice(0, 32) || 'emoji';
+      const r = await call('emoji:add', { guildId: gid, name: name.length < 2 ? name + '_e' : name, url: up.url });
+      if (!r.error) toast(`Added :${name}:`);
+    }
+    setTimeout(guildSettings, 250);
+  });
+}
+
+// =====================================================================
+// Group DMs
+// =====================================================================
+function pickPeopleModal({ title, sub, exclude = [], cta, onPick, withName }) {
+  const people = [...S.users.values()].filter((u) => u.id !== S.me.id && !exclude.includes(u.id)).sort((a, b) => a.displayName.localeCompare(b.displayName));
+  const sel = new Set();
+  const w = modal(`<h3>${esc(title)}</h3><p class="sub">${esc(sub)}</p>
+    <input class="input" id="ppQ" placeholder="Search friends">
+    <div class="ppList" id="ppList"></div>
+    <div class="copyRow" style="margin-top:10px"><input class="input" id="ppUser" placeholder="Or add by username"><button class="btn ghost" id="ppFind">Add</button></div>
+    ${withName ? '<label class="field hidden" id="ppNameWrap" style="margin-top:12px"><span>Group name (optional)</span><input class="input" id="ppName" maxlength="50" placeholder="The Squad"></label>' : ''}
+    <div class="acts"><button class="btn ghost" data-a="closeModal">Cancel</button><button class="btn" id="ppGo" disabled>${esc(cta(0))}</button></div>`);
+  const draw = () => {
+    const q = $('#ppQ', w).value.toLowerCase();
+    $('#ppList', w).innerHTML = people.filter((u) => !q || u.displayName.toLowerCase().includes(q) || u.username.includes(q)).map((u) => `<label class="ppRow ${sel.has(u.id) ? 'on' : ''}"><input type="checkbox" data-pp="${u.id}" ${sel.has(u.id) ? 'checked' : ''}>${av(u, { dot: true })}<div><b>${esc(u.displayName)}</b><span>@${esc(u.username)}</span></div></label>`).join('') || '<p class="muted">Nobody here yet. Add someone by username below.</p>';
+    $('#ppGo', w).disabled = !sel.size; $('#ppGo', w).textContent = cta(sel.size);
+    $('#ppNameWrap', w)?.classList.toggle('hidden', sel.size < 2);
+  };
+  $('#ppQ', w).oninput = draw;
+  $('#ppList', w).onchange = (e) => { const id = +e.target.dataset.pp; if (!id) return; e.target.checked ? sel.add(id) : sel.delete(id); draw(); };
+  $('#ppFind', w).onclick = async () => { const r = await call('user:find', { username: $('#ppUser', w).value }); if (r.user && r.user.id !== S.me.id) { S.users.set(r.user.id, r.user); if (!people.some((p) => p.id === r.user.id)) people.unshift(r.user); sel.add(r.user.id); $('#ppUser', w).value = ''; draw(); } };
+  $('#ppGo', w).onclick = () => onPick([...sel], $('#ppName', w)?.value || '');
+  draw();
+}
+function newDmModal() {
+  pickPeopleModal({ title: 'New message', sub: 'Pick one friend for a DM, or several for a group chat.', withName: true,
+    cta: (n) => n === 0 ? 'Pick friends' : n === 1 ? 'Message' : `Create group (${n + 1} people)`,
+    onPick: async (ids, name) => {
+      if (ids.length === 1) return openDm(ids[0]);
+      const r = await call('group:create', { userIds: ids, name });
+      if (r.dm) { S.dms.set(r.dm.id, r.dm); closeModal(); go({ home: true, channelId: r.dm.id }); }
+    } });
+}
+function groupAddModal(c) {
+  pickPeopleModal({ title: `Add to ${chanTitle(c)}`, sub: 'Everyone added can see the whole chat history.', exclude: c.members,
+    cta: (n) => n ? `Add ${n}` : 'Pick friends',
+    onPick: async (ids) => { const r = await call('group:add', { channelId: c.id, userIds: ids }); if (r.dm) { S.dms.set(r.dm.id, r.dm); closeModal(); renderAll(); } } });
+}
+function groupSettingsModal(c) {
+  const w = modal(`<h3>Group settings</h3><p class="sub">${c.members.length} members</p>
+    <div class="avEdit">${groupAv(c, 'xl')}<div class="btnRow"><button class="btn ghost sm" data-a="groupIconUp" data-id="${c.id}">Upload icon</button>${c.icon ? `<button class="btn ghost sm" data-a="groupIconRm" data-id="${c.id}">Remove</button>` : ''}</div></div>
+    <form id="gsnForm"><label class="field"><span>Group name</span><div class="copyRow"><input class="input" id="gsnName" maxlength="50" value="${esc(c.name || '')}" placeholder="${esc(chanTitle({ ...c, name: '' }))}"><button class="btn">Save</button></div></label></form>
+    <div class="tabTitle">Members</div><div class="ppList">${c.members.map(user).map((u) => `<div class="ppRow">${av(u, { dot: true })}<div><b>${esc(u.displayName)} ${u.id === c.ownerId ? '👑' : ''}</b><span>@${esc(u.username)}</span></div></div>`).join('')}</div>
+    <hr class="s"><div class="acts" style="justify-content:space-between"><button class="btn danger" data-a="groupLeave" data-id="${c.id}">Leave group</button><div style="display:flex;gap:10px"><button class="btn ghost" data-a="groupAdd" data-id="${c.id}">Add friends</button><button class="btn ghost" data-a="closeModal">Close</button></div></div>`);
+  $('#gsnForm', w).onsubmit = async (e) => { e.preventDefault(); const r = await call('group:update', { channelId: c.id, name: $('#gsnName').value }); if (r.dm) { S.dms.set(r.dm.id, r.dm); toast('Saved'); renderAll(); } };
+}
 
 // ---------------- auth ----------------
 let authMode = 'login';
@@ -169,6 +469,7 @@ function start() {
       mentions: LS.get('huddle_mentions', {}), msgs: {}, typing: {}, drafts: S?.drafts || {}, calls: {}, view: keepView || LS.get('huddle_view', { home: true }),
       showMembers: LS.get('huddle_members', true),
     };
+    if (r.settings && typeof r.settings === 'object') { LOOK = { ...LOOK_DEFAULT, ...(r.settings.look || {}) }; Object.assign(prefs, r.settings.prefs || {}); LS.set('huddle_look', LOOK); savePrefs(); applyLook(); }
     if (S.view.guildId && !S.guilds.has(S.view.guildId)) S.view = { home: true };
     if (S.view.channelId && !chan(S.view.channelId)) S.view.channelId = null;
     if (S.view.guildId && !S.view.channelId) S.view.channelId = firstText(S.guilds.get(S.view.guildId));
@@ -186,18 +487,19 @@ function bindSocket() {
   socket.on('message', (m) => {
     if (!S) return;
     const list = S.msgs[m.channelId]?.list;
-    if (list && !list.some((x) => x.id === m.id)) list.push(m);
+    if (list && !list.some((x) => x.id === m.id)) { list.push(m); (S.freshIds ||= new Set()).add(m.id); setTimeout(() => S.freshIds?.delete(m.id), 900); }
     S.lastMessage[m.channelId] = Math.max(S.lastMessage[m.channelId] || 0, m.id);
     clearTyping(m.channelId, m.authorId);
     const viewing = S.view.channelId === m.channelId && document.hasFocus();
     if (m.authorId === S.me.id || viewing) markRead(m.channelId);
     const c = chan(m.channelId);
     if (m.authorId !== S.me.id && !viewing) {
-      const isDm = c && c.kind === 'dm';
+      const isDm = isPrivate(c);
       if (isDm || mentionsMe(m)) { S.mentions[m.channelId] = (S.mentions[m.channelId] || 0) + 1; LS.set('huddle_mentions', S.mentions); }
       if (isDm || mentionsMe(m) || prefs.notifyAll) notify(m, c);
     }
-    if (c?.kind === 'dm') { c.lastMessageId = m.id; }
+    if (isPrivate(c)) { c.lastMessageId = m.id; }
+    if (m.authorId !== S.me.id && S.view.channelId === m.channelId) { const fx = /^\/(confetti|fireworks|hearts|snow)\b/.exec(m.content); if (fx) runEffect(fx[1]); }
     if (S.view.channelId === m.channelId) renderMsgs(); else { renderRail(); renderSide(); }
     updateTitle();
   });
@@ -231,7 +533,12 @@ function bindSocket() {
     if (S.view.guildId === guildId) go({ home: true });
     renderRail();
   });
-  socket.on('dm:update', (d) => { if (!S) return; S.dms.set(d.id, d); renderSide(); });
+  socket.on('dm:update', (d) => { if (!S) return; S.dms.set(d.id, d); renderSide(); if (S.view.channelId === d.id) { renderMainHead(); renderMembers(); } });
+  socket.on('dm:remove', ({ channelId }) => { if (!S) return; S.dms.delete(channelId); if (V.channelId === channelId) leaveVoice(); if (S.view.channelId === channelId) go({ home: true }); else renderSide(); });
+  socket.on('settings', (st) => { if (!st) return; LOOK = { ...LOOK_DEFAULT, ...(st.look || {}) }; Object.assign(prefs, st.prefs || {}); LS.set('huddle_look', LOOK); savePrefs(); applyLook(); });
+  socket.on('reaction:burst', ({ messageId, channelId, emoji }) => { if (S?.view.channelId === channelId) burstAt(messageId, emoji); });
+  socket.on('effect', ({ channelId, kind }) => { if (S?.view.channelId === channelId) runEffect(kind); });
+  socket.on('sound:play', ({ url, name, emoji, by }) => playSound(url, `${emoji || '🔊'} ${user(by).displayName} played ${name}`));
   socket.on('user:update', (u) => {
     if (!S) return;
     S.users.set(u.id, u); if (u.id === S.me.id) S.me = { ...S.me, ...u };
@@ -270,8 +577,8 @@ function updateTitle() {
 function notify(m, c) {
   sfx.ping();
   const u = user(m.authorId);
-  const where = c?.kind === 'dm' ? u.displayName : `${u.displayName} in #${c?.name || 'channel'}`;
-  const body = m.content || (m.attachments.length ? '📎 Sent an attachment' : '');
+  const where = c?.kind === 'dm' ? u.displayName : c?.kind === 'group' ? `${u.displayName} in ${chanTitle(c)}` : `${u.displayName} in #${c?.name || 'channel'}`;
+  const body = m.content.startsWith('\u0001') ? m.content.slice(1) : (m.content || (m.attachments.length ? '📎 Sent an attachment' : ''));
   desk?.flash?.();
   if ('Notification' in window && Notification.permission === 'granted' && (!document.hasFocus() || document.hidden)) {
     try {
@@ -327,15 +634,16 @@ function renderSide() {
   if (!S) return;
   let h = '';
   if (S.view.home) {
-    h += `<div class="sideHead"><button class="title" data-a="home">Direct messages</button><button class="iconBtn" data-a="addFriend" title="Start a DM">${I.plus}</button></div><div class="chList">`;
+    h += `<div class="sideHead"><button class="title" data-a="home">Direct messages</button><button class="iconBtn" data-a="newDmModal" title="New DM or group">${I.plus}</button></div><div class="chList">`;
     h += `<button class="ch ${!S.view.channelId ? 'on' : ''}" data-a="home"><span class="hash">${I.users.replace('<svg', '<svg width="18" height="18"')}</span><span class="nm">Friends</span></button>`;
-    h += `<div class="chCat"><span>Messages</span><button data-a="addFriend" title="New DM">+</button></div>`;
+    h += `<div class="chCat"><span>Messages</span><button data-a="newDmModal" title="New DM or group chat">+</button></div>`;
     const dms = [...S.dms.values()].sort((a, b) => (b.lastMessageId || 0) - (a.lastMessageId || 0) || b.id - a.id);
-    if (!dms.length) h += `<div style="padding:8px 10px;color:var(--ink3);font-size:14px">No DMs yet. Hit + and type a friend's username.</div>`;
+    if (!dms.length) h += `<div style="padding:8px 10px;color:var(--ink3);font-size:14px">No DMs yet. Hit + to message a friend or start a group chat.</div>`;
     for (const d of dms) {
-      const o = dmOther(d), men = S.mentions[d.id];
+      const men = S.mentions[d.id];
       const inCall = (S.calls[d.id] || []).length;
-      h += `<button class="dmItem ${S.view.channelId === d.id ? 'on' : ''}" data-a="dm" data-id="${d.id}">${av(o, { dot: true, cls: '' })}<span class="nm" style="${isUnread(d.id) ? 'color:var(--ink)' : ''}">${esc(o.displayName)}</span>${inCall ? `<span style="color:var(--acc)">${I.phone.replace('<svg', '<svg width="16" height="16"')}</span>` : ''}${men ? `<span class="badge" style="border-color:var(--bg1)">${men}</span>` : ''}</button>`;
+      const sub = d.kind === 'group' ? `<div class="sub">${d.members.length} members</div>` : '';
+      h += `<button class="dmItem ${S.view.channelId === d.id ? 'on' : ''}" data-a="dm" data-id="${d.id}">${chanAv(d, { dot: true })}<span class="nm" style="${isUnread(d.id) ? 'color:var(--ink)' : ''}">${esc(chanTitle(d))}${sub}</span>${inCall ? `<span style="color:var(--acc)">${I.phone.replace('<svg', '<svg width="16" height="16"')}</span>` : ''}${men ? `<span class="badge" style="border-color:var(--bg1)">${men}</span>` : ''}</button>`;
     }
     h += '</div>';
   } else {
@@ -355,7 +663,7 @@ function renderSide() {
         h += '<div class="vUsers">';
         for (const v of vu) {
           const u = user(v.userId);
-          h += `<div class="vUser" data-ctx="vuser" data-uid="${u.id}">${av(u)}<span>${esc(u.displayName)}</span><span class="ic">${v.screen ? '<span class="live">LIVE</span>' : ''}${v.video ? I.cam : ''}${v.deafened ? I.headOff : v.muted ? I.micOff : ''}</span></div>`;
+          h += `<div class="vUser" data-ctx="vuser" data-a="vuserClick" data-uid="${u.id}" title="Click to change ${esc(u.displayName)}'s volume">${av(u)}<span>${esc(u.displayName)}</span><span class="ic">${v.screen ? '<span class="live">LIVE</span>' : ''}${v.video ? I.cam : ''}${v.deafened ? I.headOff : v.muted ? I.micOff : ''}</span></div>`;
         }
         h += '</div>';
       }
@@ -364,7 +672,7 @@ function renderSide() {
   }
   if (V.channelId) {
     const c = chan(V.channelId);
-    const where = c?.kind === 'dm' ? `Call with ${esc(dmOther(c).displayName)}` : `${esc(c?.name || '')} / ${esc(S.guilds.get(V.guildId)?.name || '')}`;
+    const where = isPrivate(c) ? `Call in ${esc(chanTitle(c))}` : `${esc(c?.name || '')} / ${esc(S.guilds.get(V.guildId)?.name || '')}`;
     h += `<div class="voiceBar"><div class="st">● Voice connected</div><div class="sub"><button data-a="viewVoice" style="color:inherit">${where}</button></div>
       <div class="row"><button class="${V.cam ? 'lit' : ''}" data-a="toggleCam" title="Camera">${V.cam ? I.cam : I.camOff}</button>
       <button class="${V.screen ? 'lit' : ''}" data-a="toggleScreen" title="Share screen">${I.screen}</button>
@@ -392,7 +700,7 @@ function renderMain() {
   if (c.kind === 'voice') {
     body = V.channelId === c.id ? stageHtml(false) : `<div class="stageEmpty"><div><div style="font-size:44px">🔊</div><h2 style="margin:6px 0">${esc(c.name)}</h2><div>${voiceUsers(c.guildId, c.id).length ? `${voiceUsers(c.guildId, c.id).map((x) => esc(user(x.userId).displayName)).join(', ')} ${voiceUsers(c.guildId, c.id).length === 1 ? 'is' : 'are'} hanging out here.` : 'Nobody\'s here yet.'}</div><button class="btn" data-a="joinVoice" data-id="${c.id}">Join voice</button></div></div>`;
   } else {
-    if (c.kind === 'dm') {
+    if (isPrivate(c)) {
       const parts = S.calls[c.id] || [];
       if (V.channelId === c.id) body += stageHtml(true);
       else if (parts.length) body += `<div style="display:flex;align-items:center;gap:12px;padding:12px 16px;background:#3ddc9714;border-bottom:1px solid var(--line)"><span style="color:var(--acc)">${I.phone.replace('<svg', '<svg width="20" height="20"')}</span><b style="flex:1">${esc(user(parts[0]).displayName)} started a call</b><button class="btn" data-a="startCall" data-id="${c.id}">Join call</button></div>`;
@@ -400,7 +708,7 @@ function renderMain() {
     body += `<div id="msgs"></div><div class="typing" id="typing"></div>
       <div class="composer" id="composer"><div class="cBox"><div id="cReply"></div><div class="cAtts hidden" id="cAtts"></div>
       <div class="cRow"><button class="iconBtn" data-a="attach" title="Upload files">${I.clip}</button>
-      <textarea id="cText" rows="1" placeholder="Message ${c.kind === 'dm' ? '@' + esc(dmOther(c).displayName) : '#' + esc(c.name)}" maxlength="4000"></textarea>
+      <textarea id="cText" rows="1" placeholder="Message ${c.kind === 'dm' ? '@' + esc(dmOther(c).displayName) : c.kind === 'group' ? esc(chanTitle(c)) : '#' + esc(c.name)}" maxlength="4000"></textarea>
       <button class="iconBtn" data-a="gifPop" title="GIFs"><span class="gifBtn">GIF</span></button>
       <button class="iconBtn" data-a="emojiPop" title="Emoji">${I.smile}</button>
       <button class="iconBtn" data-a="sendMsg" title="Send">${I.send}</button></div></div></div>`;
@@ -422,9 +730,14 @@ function renderMainHead() {
   const h = $('#mainHead'); if (!h || !S) return;
   const c = chan(S.view.channelId); if (!c) return;
   const tog = `<button class="iconBtn mobileToggle" data-a="sideToggle">${I.menu}</button>`;
-  if (c.kind === 'dm') {
+  if (c.kind === 'group') {
+    h.innerHTML = `${tog}${groupAv(c)}<span class="t" data-a="groupRename" data-id="${c.id}" title="Rename group" style="cursor:pointer">${esc(chanTitle(c))}</span><span class="topic">${c.members.length} members</span>
+      <button class="iconBtn" data-a="startCall" data-id="${c.id}" title="Voice call">${I.phone}</button><button class="iconBtn" data-a="startCall" data-video="1" data-id="${c.id}" title="Video call">${I.cam}</button>
+      <button class="iconBtn" data-a="groupAdd" data-id="${c.id}" title="Add friends">${I.invite}</button><button class="iconBtn" data-a="groupSettings" data-id="${c.id}" title="Group settings">${I.gear}</button>
+      <button class="iconBtn ${S.showMembers ? 'lit' : ''}" data-a="toggleMembers" title="Members">${I.users}</button>`;
+  } else if (c.kind === 'dm') {
     const o = dmOther(c);
-    h.innerHTML = `${tog}${av(o, { dot: true, click: true })}<span class="t">${esc(o.displayName)}</span><span class="topic">${esc(o.status || '@' + o.username)}</span>
+    h.innerHTML = `${tog}${av(o, { dot: true, click: true })}<span class="t">${nameHtml(o)}</span><span class="topic">${esc(o.status || '@' + o.username)}</span>
       <button class="iconBtn" data-a="startCall" data-id="${c.id}" title="Voice call">${I.phone}</button><button class="iconBtn" data-a="startCall" data-video="1" data-id="${c.id}" title="Video call">${I.cam}</button>`;
   } else {
     h.innerHTML = `${tog}<span class="t">${c.kind === 'voice' ? '🔊' : '#'} ${esc(c.name)}</span><span class="topic" data-a="editTopic" data-id="${c.id}" title="Click to set a topic">${esc(c.topic || (c.kind === 'text' ? 'Click to add a topic' : ''))}</span>
@@ -437,20 +750,22 @@ function homeHtml() {
   <div class="homeMain"><h2>Hey ${esc(S.me.displayName)} 👋</h2><p class="lead">Make a server for your crew, or jump into one with an invite code.</p>
   <div class="cards"><button class="card" data-a="newGuild"><div class="ci">🏠</div><b>Create a server</b><span>Text + voice channels for your group</span></button>
   <button class="card" data-a="joinGuildModal"><div class="ci">🔗</div><b>Join with invite</b><span>Paste the code a friend sent you</span></button>
-  <button class="card" data-a="addFriend"><div class="ci">💬</div><b>Message someone</b><span>Start a DM by username</span></button></div>
+  <button class="card" data-a="newDmModal"><div class="ci">💬</div><b>Message or group chat</b><span>DM a friend or make a group with several</span></button>
+  <button class="card" data-a="settings" data-t="look"><div class="ci">🎨</div><b>Make it yours</b><span>Themes, colors, profile effects</span></button></div>
   <h4 style="color:var(--ink3);text-transform:uppercase;font-size:12px;letter-spacing:.05em">People you know — ${friends.filter((f) => f.online).length} online</h4>
   ${friends.length ? friends.map((u) => `<div class="friendRow">${av(u, { dot: true, click: true })}<div class="grow"><b>${esc(u.displayName)}</b><div style="color:var(--ink3);font-size:13px">${esc(u.status || '@' + u.username)}</div></div><button class="btn ghost" data-a="openDm" data-uid="${u.id}">Message</button></div>`).join('') : '<p style="color:var(--ink2)">Nobody yet — invite your friends to a server and they\'ll show up here.</p>'}
   </div>`;
 }
 function renderMembers() {
   const el = $('#members'); if (!S) return;
-  const g = S.view.guildId && S.guilds.get(S.view.guildId);
-  const show = g && S.showMembers && chan(S.view.channelId)?.kind === 'text';
+  const vc = chan(S.view.channelId);
+  const g = S.view.guildId ? S.guilds.get(S.view.guildId) : (vc?.kind === 'group' ? { members: vc.members, ownerId: vc.ownerId } : null);
+  const show = g && S.showMembers && (vc?.kind === 'text' || vc?.kind === 'group');
   el.classList.toggle('hidden', !show);
   if (!show) return;
   const ms = g.members.map(user);
   const on = ms.filter((u) => u.online), off = ms.filter((u) => !u.online);
-  const row = (u) => `<button class="mem ${u.online ? '' : 'off'}" data-a="profile" data-uid="${u.id}">${av(u, { dot: true })}<div style="min-width:0"><div class="nm">${esc(u.displayName)} ${u.id === g.ownerId ? '<span class="crown" title="Owner">👑</span>' : ''}</div>${u.status ? `<div class="ss">${esc(u.status)}</div>` : ''}</div></button>`;
+  const row = (u) => `<button class="mem ${u.online ? '' : 'off'}" data-a="profile" data-uid="${u.id}">${av(u, { dot: true })}<div style="min-width:0"><div class="nm">${nameHtml(u)} ${u.id === g.ownerId ? '<span class="crown" title="Owner">👑</span>' : ''}</div>${u.status ? `<div class="ss">${esc(u.status)}</div>` : ''}</div></button>`;
   el.innerHTML = `<h4>Online — ${on.length}</h4>${on.map(row).join('')}${off.length ? `<h4>Offline — ${off.length}</h4>${off.map(row).join('')}` : ''}`;
 }
 
@@ -478,7 +793,8 @@ function renderMsgs(toBottom = false, keepOffset = false) {
   let h = '';
   if (st.hasMore) h += `<button class="loadMore" data-a="loadOlder">Load older messages</button>`;
   else {
-    if (c.kind === 'dm') { const o = dmOther(c); h += `<div class="welcome">${av(o).replace('class="av ', 'class="av big ')}<h2>${esc(o.displayName)}</h2><p>This is the start of your DMs with <b>@${esc(o.username)}</b>.</p></div>`; }
+    if (c.kind === 'dm') { const o = dmOther(c); h += `<div class="welcome">${av(o, { cls: 'big' })}<h2>${esc(o.displayName)}</h2><p>This is the start of your DMs with <b>@${esc(o.username)}</b>.</p></div>`; }
+    else if (c.kind === 'group') h += `<div class="welcome">${groupAv(c, 'big')}<h2>${esc(chanTitle(c))}</h2><p>Welcome to the start of this group chat. Invite more friends with the ${I.invite.replace('<svg', '<svg width="16" height="16" style="vertical-align:-3px"')} button up top.</p></div>`;
     else h += `<div class="welcome"><div class="big">#</div><h2>Welcome to #${esc(c.name)}!</h2><p>This is the very beginning of the channel. Say hi 👋</p></div>`;
   }
   let prev = null, divDone = false;
@@ -487,7 +803,7 @@ function renderMsgs(toBottom = false, keepOffset = false) {
     const d = new Date(m.createdAt);
     if (!prev || new Date(prev.createdAt).toDateString() !== d.toDateString()) h += `<div class="dayDiv">${d.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}</div>`;
     if (!divDone && mark && m.id > mark && m.authorId !== S.me.id) { h += '<div class="unreadDiv">New</div>'; divDone = true; }
-    const first = !prev || prev.authorId !== m.authorId || m.replyTo || (d - new Date(prev.createdAt)) > 7 * 60000 || new Date(prev.createdAt).toDateString() !== d.toDateString();
+    const first = !prev || prev.authorId !== m.authorId || prev.content.startsWith('\u0001') || m.replyTo || (d - new Date(prev.createdAt)) > 7 * 60000 || new Date(prev.createdAt).toDateString() !== d.toDateString();
     h += msgHtml(m, first);
     prev = m;
   }
@@ -503,25 +819,29 @@ function renderMsgs(toBottom = false, keepOffset = false) {
 }
 function msgHtml(m, first) {
   const u = user(m.authorId), mine = m.authorId === S.me.id;
+  const fresh = S.freshIds?.has(m.id) ? ' fresh' : '';
+  if (m.content.startsWith('\u0001')) return `<div class="msg sys first${fresh}" id="m${m.id}"><div class="sysIc">${I.group}</div><div><b>${nameHtml(u)}</b> ${esc(m.content.slice(1))} <span class="tm">${stamp(m.createdAt)}</span></div></div>`;
   const c = chan(m.channelId);
   const owner = c?.guildId && S.guilds.get(c.guildId)?.ownerId === S.me.id;
   let content = '';
   if (S.editing === m.id) {
     content = `<div class="editBox"><textarea id="editText" rows="2">${esc(m.content)}</textarea><div class="hint">Enter to save · Esc to <button data-a="cancelEdit">cancel</button></div></div>`;
   } else if (m.content && !(gifLink(m.content))) {
-    content = `<div class="mc ${onlyEmoji(m.content) ? 'jumbo' : ''}">${fmt(m.content)}${m.editedAt ? ' <span class="ed">(edited)</span>' : ''}</div>`;
+    const fx = /^\/(confetti|fireworks|hearts|snow)\b\s*/.exec(m.content);
+    const body = fx ? m.content.slice(fx[0].length) : m.content;
+    content = `<div class="mc ${onlyEmoji(m.content) || onlyCustomEmoji(m.content) ? 'jumbo' : ''}">${fx ? `<button class="fxTag" data-a="replayFx" data-k="${fx[1]}" title="Play again">${{ confetti: '🎉', fireworks: '🎆', hearts: '💖', snow: '❄️' }[fx[1]]} ${fx[1]}</button> ` : ''}${fmt(body)}${m.editedAt ? ' <span class="ed">(edited)</span>' : ''}</div>`;
   }
   const atts = [...m.attachments];
   if (m.content && gifLink(m.content) && S.editing !== m.id) atts.unshift({ url: m.content.trim(), name: 'gif', mime: 'image/gif' });
   const attH = atts.length ? `<div class="atts">${atts.map(attHtml).join('')}</div>` : '';
   const reacts = Object.entries(m.reactions || {});
-  const reH = reacts.length ? `<div class="reacts">${reacts.map(([e, us]) => `<button class="react ${us.includes(S.me.id) ? 'mine' : ''}" data-a="react" data-id="${m.id}" data-e="${esc(e)}" title="${esc(us.map((x) => user(x).displayName).join(', '))}">${esc(e)}<b>${us.length}</b></button>`).join('')}<button class="react" data-a="reactPick" data-id="${m.id}" title="Add reaction">${I.smile.replace('<svg', '<svg width="16" height="16"')}</button></div>` : '';
+  const reH = reacts.length ? `<div class="reacts">${reacts.map(([e, us]) => `<button class="react ${us.includes(S.me.id) ? 'mine' : ''}" data-a="react" data-id="${m.id}" data-e="${esc(e)}" title="${esc(us.map((x) => user(x).displayName).join(', '))} · Shift+click for a super reaction">${emojiHtml(e)}<b>${us.length}</b></button>`).join('')}<button class="react" data-a="reactPick" data-id="${m.id}" title="Add reaction">${I.smile.replace('<svg', '<svg width="16" height="16"')}</button></div>` : '';
   const replyH = m.replyTo ? `<div class="reply" data-a="jump" data-id="${m.replyTo.id}">${m.replyTo.deleted ? '<span><i>Original message was deleted</i></span>' : `<b>@${esc(user(m.replyTo.authorId).displayName)}</b><span>${esc(m.replyTo.content || (m.replyTo.hasAttachment ? '📎 Attachment' : ''))}</span>`}</div>` : '';
   const acts = `<div class="mActs">${['👍', '😂', '❤️', '💀'].map((e) => `<button data-a="react" data-id="${m.id}" data-e="${e}" title="React ${e}">${e}</button>`).join('')}
     <button data-a="reactPick" data-id="${m.id}" title="More reactions">${I.smile}</button><button data-a="reply" data-id="${m.id}" title="Reply">${I.reply}</button>
     ${mine ? `<button data-a="edit" data-id="${m.id}" title="Edit">${I.edit}</button>` : ''}${mine || owner ? `<button data-a="delMsg" data-id="${m.id}" title="Delete">${I.trash}</button>` : ''}</div>`;
-  const head = first ? `${replyH}<div class="mh"><span class="n" style="color:${/^#[0-9a-f]{6}$/i.test(u.color) ? u.color : 'inherit'}" data-a="profile" data-uid="${u.id}">${esc(u.displayName)}</span><span class="tm">${stamp(m.createdAt)}</span></div>` : '';
-  return `<div class="msg ${first ? 'first' : ''} ${mentionsMe(m) ? 'mention' : ''}" id="m${m.id}">${first ? av(u, { click: true }) : `<div class="gut">${timeOf(m.createdAt)}</div>`}<div>${head}${content}${attH}${reH}</div>${acts}</div>`;
+  const head = first ? `${replyH}<div class="mh"><span class="n" data-a="profile" data-uid="${u.id}">${nameHtml(u)}</span><span class="tm">${stamp(m.createdAt)}</span></div>` : '';
+  return `<div class="msg ${first ? 'first' : ''} ${mentionsMe(m) ? 'mention' : ''}${fresh}" id="m${m.id}">${first ? av(u, { click: true }) : `<div class="gut">${timeOf(m.createdAt)}</div>`}<div>${head}${content}${attH}${reH}</div>${acts}</div>`;
 }
 function attHtml(a) {
   const url = safeUrl(a.url); if (!url) return '';
@@ -585,6 +905,8 @@ async function sendMsg() {
   t.value = ''; autoGrow(t); S.drafts[S.view.channelId] = '';
   const keep = pending; pending = []; S.reply = null; renderComposerExtras();
   const r = await call('send', body);
+  const fx = /^\/(confetti|fireworks|hearts|snow)\b/.exec(content);
+  if (fx && !r.error) runEffect(fx[1]);
   if (r.error) { t.value = content; pending = keep; renderComposerExtras(); }
   else { stick = true; keep.forEach((p) => p.preview && URL.revokeObjectURL(p.preview)); }
 }
@@ -647,7 +969,10 @@ function openEmojiPop(target) {
   closePops();
   const comp = $('#composer'); if (!comp) return;
   const p = document.createElement('div'); p.className = 'pop small'; p.id = 'emojiPop'; p.dataset.target = target;
-  p.innerHTML = `<div class="emojiGrid">${Object.entries(EMOJI).map(([k, v]) => `<h5>${k}</h5>${v.split(' ').map((e) => `<button data-a="pickEmoji" data-e="${e}">${e}</button>`).join('')}`).join('')}</div>`;
+  const em = [...emojiMap().entries()];
+  const custom = em.length ? `<h5>Server emoji</h5>${em.map(([n, url]) => `<button data-a="pickEmoji" data-e=":${esc(n)}:" title=":${esc(n)}:"><img class="cemoji" src="${safeUrl(url)}" alt=""></button>`).join('')}` : '';
+  const sup = target.startsWith('react:') ? `<label class="superTog"><input type="checkbox" id="superOn"> ${I.spark.replace('<svg', '<svg width="16" height="16"')} Super reaction (animated burst)</label>` : '';
+  p.innerHTML = `${sup}<div class="emojiGrid">${custom}${Object.entries(EMOJI).map(([k, v]) => `<h5>${k}</h5>${v.split(' ').map((e) => `<button data-a="pickEmoji" data-e="${e}">${e}</button>`).join('')}`).join('')}</div>`;
   comp.append(p);
 }
 let gifTab = 'saved', gifResults = [], gifQuery = '';
@@ -711,6 +1036,10 @@ function guildSettings() {
     ${own ? `<div class="avEdit"><button class="gIcon" style="width:72px;height:72px" data-a="gIconUp" title="Change icon">${safeUrl(g.icon) ? `<img src="${safeUrl(g.icon)}" alt="">` : esc(g.name.slice(0, 2))}</button><div><button class="btn ghost" data-a="gIconUp">Upload icon</button>${g.icon ? ' <button class="btn ghost" data-a="gIconRm">Remove</button>' : ''}</div></div>
     <form id="gsForm"><label class="field"><span>Server name</span><div class="copyRow"><input class="input" id="gsName" maxlength="50" value="${esc(g.name)}"><button class="btn">Save</button></div></label></form>` : ''}
     <label class="field"><span>Invite code</span><div class="copyRow"><input class="input" readonly id="gsCode" value="${esc(g.inviteCode)}"><button class="btn ghost" data-a="copy" data-src="gsCode">Copy</button>${own ? '<button class="btn ghost" data-a="newInvite" title="Old code stops working">New code</button>' : ''}</div></label>
+    <hr class="s"><div class="secHead"><b>Custom emoji</b><span>${(g.emojis || []).length}/200 · PNG, GIF (animated!) or WebP</span><button class="btn ghost sm" data-a="emojiUp">Upload emoji</button></div>
+    <div class="emojiAdmin">${(g.emojis || []).map((e) => `<div class="ea"><img src="${safeUrl(e.url)}" alt=""><span>:${esc(e.name)}:</span>${e.createdBy === S.me.id || own ? `<button data-a="emojiRm" data-id="${e.id}" title="Remove">✕</button>` : ''}</div>`).join('') || '<p class="muted">No custom emoji yet. Use them in chat as :name:</p>'}</div>
+    <hr class="s"><div class="secHead"><b>Soundboard</b><span>${(g.sounds || []).length}/48 · short MP3/WAV/OGG under 2 MB</span><button class="btn ghost sm" data-a="soundUp">Add sound</button></div>
+    <div class="soundAdmin">${(g.sounds || []).map((x) => `<div class="sa"><button data-a="soundPreview" data-url="${safeUrl(x.url)}" title="Preview">${esc(x.emoji || '🔊')}</button><span>${esc(x.name)}</span>${x.createdBy === S.me.id || own ? `<button data-a="soundRm" data-id="${x.id}" title="Remove">✕</button>` : ''}</div>`).join('') || '<p class="muted">No sounds yet. Play them for everyone in voice from the 🔊 button.</p>'}</div>
     <hr class="s"><div class="acts" style="justify-content:space-between"><button class="btn danger" data-a="leaveGuild">${own ? 'Delete server' : 'Leave server'}</button><button class="btn ghost" data-a="closeModal">Close</button></div>`);
   const f = $('#gsForm', w); if (f) f.onsubmit = async (e) => { e.preventDefault(); await call('guild:update', { guildId: g.id, name: $('#gsName').value }); toast('Saved'); };
 }
@@ -744,13 +1073,15 @@ async function openDm(uid) {
 }
 
 // settings
-let settingsTab = 'account';
+let settingsTab = 'profile';
 async function settingsModal(tab = settingsTab) {
   settingsTab = tab;
   stopMicTest();
   const me = S.users.get(S.me.id) || S.me;
   let body = '';
-  if (tab === 'account') {
+  if (tab === 'profile') body = profileTabHtml(me);
+  else if (tab === 'look') body = lookTabHtml();
+  else if (tab === 'account') {
     body = `<div class="avEdit">${av(me)}<div><button class="btn ghost" data-a="avatarUp">Upload picture</button>${me.avatar ? ' <button class="btn ghost" data-a="avatarRm">Remove</button>' : ''}</div></div>
       <form id="pfForm"><label class="field"><span>Display name</span><input class="input" id="pfName" maxlength="32" value="${esc(me.displayName)}"></label>
       <label class="field"><span>Status</span><input class="input" id="pfStatus" maxlength="80" value="${esc(me.status || '')}" placeholder="Playing something? Busy?"></label>
@@ -767,6 +1098,10 @@ async function settingsModal(tab = settingsTab) {
       <label class="field"><span>Speakers / headphones</span><select class="input" id="sSpk">${opts('audiooutput', prefs.spkId)}</select></label>
       <label class="field"><span>Camera</span><select class="input" id="sCam">${opts('videoinput', prefs.camId)}</select></label>
       <label class="check"><input type="checkbox" id="sNoise" ${prefs.noise ? 'checked' : ''}> Noise suppression & echo cancellation</label>
+      <hr class="s"><label class="field"><span>Output volume (everyone) <b id="outV">${Math.round((prefs.outVol ?? 1) * 100)}%</b></span><input type="range" min="0" max="200" step="5" id="sOut" value="${Math.round((prefs.outVol ?? 1) * 100)}"></label>
+      <label class="field"><span>Soundboard volume <b id="sbV">${Math.round((prefs.sbVol ?? 0.6) * 100)}%</b></span><input type="range" min="0" max="100" step="5" id="sSb" value="${Math.round((prefs.sbVol ?? 0.6) * 100)}"></label>
+      <p style="color:var(--ink3);font-size:13px;margin-top:-6px">Tip: click a friend in a voice channel to turn them up to 300% or down.</p>
+      <label class="field"><span>Screen share quality</span><select class="input" id="sShare">${Object.entries(SHARE_Q).map(([k, q]) => `<option value="${k}" ${(prefs.shareQ || '1080p30') === k ? 'selected' : ''}>${q.label}</option>`).join('')}</select></label>
       <hr class="s"><button class="btn ghost" data-a="micTest">Test my mic</button><div class="meter"><i id="micLvl"></i></div>
       <p style="color:var(--ink3);font-size:13px">${devs.some((d) => d.label) ? '' : 'Device names show up after you allow mic access once.'}</p>`;
   } else if (tab === 'notif') {
@@ -777,9 +1112,11 @@ async function settingsModal(tab = settingsTab) {
     body = desk ? `<p>You're on the Huddle desktop app ${esc(desk.version || '')}.</p><p style="color:var(--ink2)">Server: <b>${esc(location.host)}</b></p><button class="btn ghost" data-a="changeServer">Change server</button>`
       : `<p>You're using Huddle in the browser.</p><p style="color:var(--ink2)">Install Huddle as an app: in Chrome or Edge, click the install icon at the right end of the address bar. You get its own window, a taskbar icon and notifications.</p><a class="btn" href="/" target="_blank" rel="noopener">Install options</a>`;
   }
-  const w = modal(`<div class="settingsGrid"><div class="settingsNav">${[['account', 'My account'], ['voice', 'Voice & video'], ['notif', 'Notifications'], ['app', 'App']].map(([k, l]) => `<button class="${tab === k ? 'on' : ''}" data-a="setTab" data-t="${k}">${l}</button>`).join('')}</div><div>${body}</div></div>
+  const w = modal(`<div class="settingsGrid"><div class="settingsNav">${[['profile', 'Profile'], ['look', 'Appearance'], ['account', 'Account'], ['voice', 'Voice & video'], ['notif', 'Notifications'], ['app', 'App']].map(([k, l]) => `<button class="${tab === k ? 'on' : ''}" data-a="setTab" data-t="${k}">${l}</button>`).join('')}</div><div>${body}</div></div>
     <div class="acts"><button class="btn ghost" data-a="closeModal">Close</button></div>`, 'wide');
   w._onClose = stopMicTest;
+  if (tab === 'profile') bindProfileTab(w, me);
+  if (tab === 'look') bindLookTab(w);
   if (tab === 'account') {
     $('#pfForm', w).onsubmit = async (e) => { e.preventDefault(); const r = await call('profile:update', { displayName: $('#pfName').value, status: $('#pfStatus').value }); if (r.user) toast('Profile saved'); };
     $('#pwForm', w).onsubmit = async (e) => { e.preventDefault(); const r = await call('password:change', { oldPassword: $('#pwOld').value, newPassword: $('#pwNew').value }); if (!r.error) { toast('Password changed'); $('#pwOld').value = $('#pwNew').value = ''; } };
@@ -788,6 +1125,9 @@ async function settingsModal(tab = settingsTab) {
     $('#sSpk', w).onchange = (e) => { prefs.spkId = e.target.value; savePrefs(); applyOutput(); };
     $('#sCam', w).onchange = (e) => { prefs.camId = e.target.value; savePrefs(); if (V.cam) { stopCam(); startCam(); } };
     $('#sNoise', w).onchange = (e) => { prefs.noise = e.target.checked; savePrefs(); if (V.channelId) restartMic(); };
+    $('#sOut', w).oninput = (e) => { prefs.outVol = e.target.value / 100; $('#outV').textContent = e.target.value + '%'; applyVolumes(); savePrefs(); };
+    $('#sSb', w).oninput = (e) => { prefs.sbVol = e.target.value / 100; $('#sbV').textContent = e.target.value + '%'; savePrefs(); };
+    $('#sShare', w).onchange = (e) => { prefs.shareQ = e.target.value; savePrefs(); toast('Applies next time you share'); };
   } else if (tab === 'notif') {
     $('#sAll', w).onchange = (e) => { prefs.notifyAll = e.target.checked; savePrefs(); };
     $('#sSounds', w).onchange = (e) => { prefs.sounds = e.target.checked; savePrefs(); };
@@ -812,7 +1152,9 @@ function profileCard(uid, anchor) {
   const u = user(uid);
   const r = anchor.getBoundingClientRect();
   const el = document.createElement('div'); el.className = 'profileCard';
-  el.innerHTML = `<div class="banner" style="background:${/^#[0-9a-f]{6}$/i.test(u.color) ? u.color : '#5865f2'}"></div><div class="body">${av(u, { dot: true })}<h4>${esc(u.displayName)}</h4><div class="u">@${esc(u.username)}</div>${u.status ? `<div class="s">${esc(u.status)}</div>` : '<div class="s"></div>'}${u.id !== S.me.id ? `<button class="btn full" data-a="openDm" data-uid="${u.id}">Message</button>` : '<button class="btn ghost full" data-a="settings">Edit profile</button>'}</div>`;
+  el.innerHTML = profileCardHtml(u) + `<div class="pcActs">${u.id !== S.me.id ? `<button class="btn full" data-a="openDm" data-uid="${u.id}">Message</button>${V.channelId && V.peersUids?.().includes(u.id) ? `<label class="volRow">${I.vol.replace('<svg', '<svg width="16" height="16"')}<input type="range" min="0" max="300" value="${Math.round((V.volumes[u.id] ?? 1) * 100)}" data-vol="${u.id}"><b>${Math.round((V.volumes[u.id] ?? 1) * 100)}%</b></label>` : ''}` : '<button class="btn ghost full" data-a="settings" data-t="profile">Edit profile</button>'}</div>`;
+  if (u.theme?.a) el.style.setProperty('--pa', u.theme.a);
+  if (u.theme?.b) el.style.setProperty('--pb', u.theme.b);
   document.body.append(el);
   const x = Math.min(r.right + 10, innerWidth - 310), y = Math.min(Math.max(10, r.top - 20), innerHeight - el.offsetHeight - 10);
   el.style.left = Math.max(10, x) + 'px'; el.style.top = y + 'px';
@@ -831,15 +1173,13 @@ document.addEventListener('contextmenu', (e) => {
     ctxMenu(e.clientX, e.clientY, `<button data-a="renameChan" data-id="${c.id}">Rename channel</button>${g?.ownerId === S.me.id ? `<button class="d" data-a="delChan" data-id="${c.id}">Delete channel</button>` : ''}`);
   } else if (t.dataset.ctx === 'vuser') {
     const uid = +t.dataset.uid; if (uid === S.me.id) return;
-    const vol = V.volumes[uid] ?? 1;
-    const el = ctxMenu(e.clientX, e.clientY, `<label>Volume for ${esc(user(uid).displayName)}: <b id="volV">${Math.round(vol * 100)}%</b><input type="range" min="0" max="200" value="${Math.round(vol * 100)}" id="volR"></label><button data-a="openDm" data-uid="${uid}">Message</button>`);
-    $('#volR', el).oninput = (ev) => { V.volumes[uid] = ev.target.value / 100; $('#volV').textContent = ev.target.value + '%'; LS.set('huddle_vols', V.volumes); applyVolumes(); };
+    volPop(uid, e.clientX, e.clientY);
   }
 });
 document.addEventListener('mousedown', (e) => {
   if (!e.target.closest('.ctx')) $('.ctx')?.remove();
   if (!e.target.closest('.profileCard') && !e.target.closest('[data-a="profile"]')) $('.profileCard')?.remove();
-  if (!e.target.closest('.pop') && !e.target.closest('[data-a="gifPop"],[data-a="emojiPop"],[data-a="reactPick"]')) closePops();
+  if (!e.target.closest('.pop') && !e.target.closest('[data-a="gifPop"],[data-a="emojiPop"],[data-a="reactPick"],[data-a="soundPop"]')) closePops();
 });
 
 // ---------------- click actions ----------------
@@ -868,10 +1208,40 @@ const A = {
   editTopic: (el) => { const c = chan(+el.dataset.id); if (c.kind !== 'text') return; promptModal('Channel topic', 'Topic', c.topic || '', (v) => call('channel:update', { channelId: c.id, topic: v })); },
   toggleMembers: () => { S.showMembers = !S.showMembers; LS.set('huddle_members', S.showMembers); renderMembers(); renderMainHead(); },
   sideToggle: () => $('#app').classList.toggle('sideOpen'),
-  settings: () => { $('.profileCard')?.remove(); settingsModal(); }, setTab: (el) => settingsModal(el.dataset.t),
+  settings: (el) => { $('.profileCard')?.remove(); settingsModal(el?.dataset?.t || settingsTab); }, setTab: (el) => settingsModal(el.dataset.t),
   logout: () => { closeModal(); logout(); },
-  avatarUp: () => pickFiles('image/*', false, async ([f]) => { if (!f) return; try { const r = await uploadFile(f); await call('profile:update', { avatar: r.url }); settingsModal('account'); } catch (e) { toast(e.message); } }),
-  avatarRm: async () => { await call('profile:update', { avatar: null }); settingsModal('account'); },
+  avatarUp: () => pickFiles('image/*', false, async ([f]) => { if (!f) return; try { const r = await uploadFile(f); await call('profile:update', { avatar: r.url }); setTimeout(() => settingsModal(settingsTab), 150); } catch (e) { toast(e.message); } }),
+  avatarRm: async () => { await call('profile:update', { avatar: null }); setTimeout(() => settingsModal(settingsTab), 150); },
+  bannerUp: () => pickFiles('image/*', false, async ([f]) => { if (!f) return; try { const r = await uploadFile(f); await call('profile:update', { banner: r.url }); setTimeout(() => settingsModal('profile'), 150); } catch (e) { toast(e.message); } }),
+  bannerRm: async () => { await call('profile:update', { banner: null }); setTimeout(() => settingsModal('profile'), 150); },
+  pfColor: (el) => { draftProfile.color = el.dataset.c; $$('.sw').forEach((x) => x.classList.toggle('on', x === el)); renderProfilePreview(); },
+  pfNameStyle: (el) => { draftProfile.theme.nameStyle = el.dataset.k; $$('.chip[data-a="pfNameStyle"]').forEach((x) => x.classList.toggle('on', x === el)); renderProfilePreview(); },
+  pfDeco: (el) => { draftProfile.decoration = el.dataset.k; $$('.decoOpt').forEach((x) => x.classList.toggle('on', x === el)); renderProfilePreview(); },
+  pfSave: () => saveProfile(),
+  lookPreset: (el) => { LOOK.preset = el.dataset.k; LOOK.accent = ''; saveLook(); settingsModal('look'); },
+  lookAccReset: () => { LOOK.accent = ''; saveLook(); settingsModal('look'); },
+  lookSet: (el) => { LOOK[el.dataset.key] = el.dataset.v; saveLook(); settingsModal('look'); },
+  lookBg: (el) => { LOOK.chatBg = el.dataset.k; LOOK.chatImg = ''; saveLook(); settingsModal('look'); },
+  lookBgImg: () => pickFiles('image/*', false, async ([f]) => { if (!f) return; try { const r = await uploadFile(f); LOOK.chatImg = r.url; saveLook(); settingsModal('look'); } catch (e) { toast(e.message); } }),
+  lookReset: () => { LOOK = { ...LOOK_DEFAULT }; saveLook(); settingsModal('look'); },
+  newDmModal: () => newDmModal(),
+  groupAdd: (el) => { const c = chan(+el.dataset.id); if (c) groupAddModal(c); },
+  groupSettings: (el) => { const c = chan(+el.dataset.id); if (c) groupSettingsModal(c); },
+  groupRename: (el) => { const c = chan(+el.dataset.id); if (c) promptModal('Rename group', 'Group name', c.name || '', async (v) => { const r = await call('group:update', { channelId: c.id, name: v }); if (r.dm) S.dms.set(r.dm.id, r.dm); renderAll(); }); },
+  groupLeave: (el) => { const id = +el.dataset.id; confirmModal('Leave group?', 'You won\'t get its messages anymore unless someone adds you back.', 'Leave', () => call('group:leave', { channelId: id })); },
+  groupIconUp: (el) => { const id = +el.dataset.id; pickFiles('image/*', false, async ([f]) => { if (!f) return; try { const r = await uploadFile(f); const x = await call('group:update', { channelId: id, icon: r.url }); if (x.dm) { S.dms.set(x.dm.id, x.dm); groupSettingsModal(x.dm); renderAll(); } } catch (e) { toast(e.message); } }); },
+  groupIconRm: async (el) => { const x = await call('group:update', { channelId: +el.dataset.id, icon: null }); if (x.dm) { S.dms.set(x.dm.id, x.dm); groupSettingsModal(x.dm); renderAll(); } },
+  emojiUp: () => emojiAddFlow(),
+  emojiRm: async (el) => { await call('emoji:remove', { id: +el.dataset.id }); setTimeout(guildSettings, 200); },
+  soundUp: () => { $('#sbPop')?.remove(); soundAddModal(); },
+  soundRm: async (el) => { await call('sound:remove', { id: +el.dataset.id }); setTimeout(guildSettings, 200); },
+  soundPreview: (el) => playSound(el.dataset.url),
+  soundPop: () => $('#sbPop') ? $('#sbPop').remove() : soundPop(),
+  soundPlay: (el) => { call('sound:play', { id: +el.dataset.id }); el.classList.remove('hit'); void el.offsetWidth; el.classList.add('hit'); },
+  volBtn: (el, e) => { e.stopPropagation(); const r = el.getBoundingClientRect(); volPop(+el.dataset.uid, r.left, r.bottom + 6); },
+  vuserClick: (el, e) => { const uid = +el.dataset.uid; if (uid === S.me.id) return; volPop(uid, e.clientX, e.clientY); },
+  volSet: (el) => { const uid = +el.dataset.uid, v = +el.dataset.v; setUserVol(uid, v); for (const r of $$(`[data-vol="${uid}"]`)) r.value = v; for (const b of $$(`[data-volv="${uid}"]`)) b.textContent = v + '%'; renderStage(); },
+  replayFx: (el) => runEffect(el.dataset.k),
   pickColor: async (el) => { await call('profile:update', { color: el.dataset.c }); settingsModal('account'); },
   micTest: () => micTest ? stopMicTest() : startMicTest(),
   testNotif: async () => { if ('Notification' in window && Notification.permission !== 'granted') await Notification.requestPermission(); sfx.ping(); try { new Notification('Huddle', { body: 'Notifications are working 🎉', icon: '/icon.svg' }); } catch { toast('Notifications are blocked'); } },
@@ -885,11 +1255,11 @@ const A = {
   edit: (el) => startEdit(+el.dataset.id),
   cancelEdit: () => { S.editing = null; renderMsgs(); },
   delMsg: (el, e) => { const id = +el.dataset.id; if (e.shiftKey) return call('delete', { messageId: id }); confirmModal('Delete message?', 'Tip: hold Shift when clicking delete to skip this.', 'Delete', () => call('delete', { messageId: id })); },
-  react: (el) => call('react', { messageId: +el.dataset.id, emoji: el.dataset.e }),
+  react: (el, e) => { const burst = e.shiftKey && !el.classList.contains('mine'); call('react', { messageId: +el.dataset.id, emoji: el.dataset.e, burst }); if (burst) burstAt(+el.dataset.id, el.dataset.e); },
   reactPick: (el) => openEmojiPop('react:' + el.dataset.id),
   pickEmoji: (el) => {
     const tgt = $('#emojiPop')?.dataset.target || 'composer';
-    if (tgt.startsWith('react:')) { call('react', { messageId: +tgt.slice(6), emoji: el.dataset.e }); closePops(); return; }
+    if (tgt.startsWith('react:')) { const burst = !!$('#superOn')?.checked; call('react', { messageId: +tgt.slice(6), emoji: el.dataset.e, burst }); if (burst) burstAt(+tgt.slice(6), el.dataset.e); closePops(); return; }
     const t = $('#cText'); if (!t) return;
     const s = t.selectionStart ?? t.value.length; t.value = t.value.slice(0, s) + el.dataset.e + t.value.slice(t.selectionEnd ?? s); t.focus(); t.selectionStart = t.selectionEnd = s + el.dataset.e.length;
   },
@@ -922,6 +1292,7 @@ document.addEventListener('dblclick', (e) => { const t = e.target.closest('.tile
 // Voice / video / screen share — WebRTC mesh with perfect negotiation
 // =====================================================================
 const V = { channelId: null, guildId: null, mic: null, camStream: null, screenStream: null, peers: new Map(), muted: false, deafened: false, cam: false, screen: false, focus: null, volumes: LS.get('huddle_vols', {}), meters: new Map(), speaking: new Set() };
+V.peersUids = () => [...V.peers.values()].map((p) => p.uid);
 const micConstraints = () => ({ deviceId: prefs.micId ? { exact: prefs.micId } : undefined, echoCancellation: prefs.noise, noiseSuppression: prefs.noise, autoGainControl: true });
 const sig = (to, data) => socket.emit('voice:signal', { to, data });
 const pushState = () => api('voice:state', { muted: V.muted, deafened: V.deafened, video: V.cam, screen: V.screen, camStream: V.camStream?.id || null, screenStream: V.screenStream?.id || null });
@@ -935,6 +1306,7 @@ async function joinVoice(channelId) {
   if (V.channelId) leaveVoice(true);
   const c = chan(channelId); if (!c) return;
   try { const r = await fetch('/api/ice', { headers: { Authorization: 'Bearer ' + token } }); const j = await r.json(); if (j.iceServers?.length) CONFIG.iceServers = j.iceServers; } catch {}
+  audioCtx();
   V.mic = await getMic();
   if (!V.mic) toast('No microphone access — you\'re joining muted. Allow mic access to talk.', 5000);
   else V.mic.getAudioTracks().forEach((t) => { t.enabled = !V.muted; });
@@ -980,7 +1352,14 @@ function createPeer(sid, uid) {
     const st = streams[0] || new MediaStream([track]);
     p.streams.set(st.id, st);
     if (track.kind === 'audio') {
-      if (!p.audio.has(st.id)) { const a = new Audio(); a.autoplay = true; a.srcObject = st; $('#audioSinks').append(a); p.audio.set(st.id, a); applyOutput(); applyVolumes(); a.play().catch(() => {}); }
+      if (!p.audio.has(st.id)) {
+        const a = new Audio(); a.autoplay = true; a.srcObject = st; $('#audioSinks').append(a); p.audio.set(st.id, a);
+        try { // route through a gain node so friends can be boosted past 100%
+          const ctx = audioCtx(); const src = ctx.createMediaStreamSource(st); const g = ctx.createGain();
+          src.connect(g).connect(master); (p.gains ||= new Map()).set(st.id, { g, src }); a.muted = true;
+        } catch { a.muted = false; }
+        applyOutput(); applyVolumes(); a.play().catch(() => {});
+      }
       if (!V.meters.has(uid + ':' + st.id)) { meter(uid, st, st.id); p.meterKeys.push(uid + ':' + st.id); }
     }
     track.onunmute = () => renderStage();
@@ -993,13 +1372,14 @@ function createPeer(sid, uid) {
     if (st === 'connected') p.warned = false;
     renderStage();
   };
-  for (const s of localStreams()) for (const t of s.getTracks()) p.senders.set(t.id, pc.addTrack(t, s));
+  for (const s of localStreams()) for (const t of s.getTracks()) { const sd = pc.addTrack(t, s); p.senders.set(t.id, sd); tuneSender(sd, t); }
   return p;
 }
 function closePeer(sid) {
   const p = V.peers.get(sid); if (!p) return;
   try { p.pc.close(); } catch {}
   for (const a of p.audio.values()) { a.srcObject = null; a.remove(); }
+  for (const { g, src } of (p.gains || new Map()).values()) { try { src.disconnect(); g.disconnect(); } catch {} }
   for (const k of p.meterKeys) V.meters.delete(k);
   V.peers.delete(sid);
 }
@@ -1019,7 +1399,13 @@ async function onSignal({ from, userId, data }) {
     }
   } catch (e) { console.warn('signal', e); }
 }
-function addLocal(stream) { for (const p of V.peers.values()) for (const t of stream.getTracks()) p.senders.set(t.id, p.pc.addTrack(t, stream)); }
+const SHARE_Q = { '720p30': { w: 1280, h: 720, fps: 30, br: 2500000, label: '720p · 30fps' }, '1080p30': { w: 1920, h: 1080, fps: 30, br: 4500000, label: '1080p · 30fps' }, '1080p60': { w: 1920, h: 1080, fps: 60, br: 7000000, label: '1080p · 60fps (HD)' }, '1440p60': { w: 2560, h: 1440, fps: 60, br: 10000000, label: '1440p · 60fps (Source)' } };
+function tuneSender(sender, track) {
+  if (!sender || track.kind !== 'video' || !V.screenStream?.getTracks().includes(track)) return;
+  const q = SHARE_Q[prefs.shareQ] || SHARE_Q['1080p30'];
+  try { const prm = sender.getParameters(); prm.encodings = prm.encodings?.length ? prm.encodings : [{}]; prm.encodings[0].maxBitrate = q.br; prm.encodings[0].maxFramerate = q.fps; prm.degradationPreference = 'maintain-resolution'; sender.setParameters(prm).catch(() => {}); } catch {}
+}
+function addLocal(stream) { for (const p of V.peers.values()) for (const t of stream.getTracks()) { const sd = p.pc.addTrack(t, stream); p.senders.set(t.id, sd); tuneSender(sd, t); } }
 function removeLocal(stream) {
   for (const p of V.peers.values()) for (const t of stream.getTracks()) { const s = p.senders.get(t.id); if (s) { try { p.pc.removeTrack(s); } catch {} p.senders.delete(t.id); } }
   stream.getTracks().forEach((t) => t.stop());
@@ -1044,12 +1430,41 @@ function setDeaf(d) {
   V.mic?.getAudioTracks().forEach((t) => { t.enabled = !V.muted && !V.deafened; });
   applyVolumes(); tone(d ? [400, 300] : [300, 500], 0.07); if (V.channelId) pushState(); renderSide(); renderStage();
 }
+let master = null;
+function audioCtx() {
+  actx ||= new (window.AudioContext || window.webkitAudioContext)();
+  if (actx.state === 'suspended') actx.resume().catch(() => {});
+  if (!master) { master = actx.createGain(); master.connect(actx.destination); master.gain.value = prefs.outVol ?? 1; if (prefs.spkId && actx.setSinkId) actx.setSinkId(prefs.spkId).catch(() => {}); }
+  return actx;
+}
+document.addEventListener('pointerdown', () => { if (actx?.state === 'suspended') actx.resume().catch(() => {}); });
 function applyVolumes() {
-  for (const p of V.peers.values()) for (const a of p.audio.values()) { const v = V.volumes[p.uid] ?? 1; a.volume = Math.min(1, v); a.muted = V.deafened || v === 0; }
+  if (master) master.gain.value = prefs.outVol ?? 1;
+  for (const p of V.peers.values()) {
+    const v = V.deafened ? 0 : (V.volumes[p.uid] ?? 1);
+    for (const [sid, a] of p.audio) { const gg = p.gains?.get(sid); if (gg) gg.g.gain.value = v; else { a.volume = Math.min(1, v); a.muted = v === 0; } }
+  }
 }
 function applyOutput() {
+  if (actx?.setSinkId) actx.setSinkId(prefs.spkId || '').catch(() => {});
   for (const p of V.peers.values()) for (const a of p.audio.values()) if (a.setSinkId) a.setSinkId(prefs.spkId || '').catch(() => {});
 }
+function setUserVol(uid, pct) { V.volumes[uid] = Math.max(0, Math.min(300, pct)) / 100; LS.set('huddle_vols', V.volumes); applyVolumes(); }
+function volPop(uid, x, y) {
+  if (uid === S.me.id) return;
+  const v = Math.round((V.volumes[uid] ?? 1) * 100);
+  const el = ctxMenu(x, y, `<label class="volHead">${av(user(uid), { noDeco: true })}<span>${esc(user(uid).displayName)}</span></label>
+    <label>User volume <b data-volv="${uid}">${v}%</b><input type="range" min="0" max="300" step="5" value="${v}" data-vol="${uid}"></label>
+    <div class="volPresets">${[0, 50, 100, 150, 200, 300].map((n) => `<button data-a="volSet" data-uid="${uid}" data-v="${n}">${n === 0 ? 'Mute' : n + '%'}</button>`).join('')}</div>
+    <button data-a="openDm" data-uid="${uid}">Message</button>`);
+  return el;
+}
+document.addEventListener('input', (e) => {
+  const r = e.target.closest?.('[data-vol]'); if (!r) return;
+  const uid = +r.dataset.vol; setUserVol(uid, +r.value);
+  for (const b of $$(`[data-volv="${uid}"]`)) b.textContent = r.value + '%';
+  const lab = r.parentElement?.querySelector('b'); if (lab) lab.textContent = r.value + '%';
+});
 async function startCam() {
   if (!V.channelId) return;
   try {
@@ -1061,7 +1476,8 @@ function stopCam() { if (V.camStream) removeLocal(V.camStream); V.camStream = nu
 async function startScreen() {
   if (!V.channelId) return;
   try {
-    V.screenStream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 30, max: 60 }, width: { max: 1920 }, height: { max: 1080 } }, audio: true });
+    const q = SHARE_Q[prefs.shareQ] || SHARE_Q['1080p30'];
+    V.screenStream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: q.fps, max: q.fps }, width: { ideal: q.w, max: q.w }, height: { ideal: q.h, max: q.h } }, audio: true });
   } catch (e) { if (e?.name !== 'NotAllowedError') toast('Screen share didn\'t start'); return; }
   const vt = V.screenStream.getVideoTracks()[0];
   if (vt) { vt.contentHint = 'detail'; vt.onended = () => stopScreen(); }
@@ -1128,7 +1544,8 @@ function renderStage() {
   if (V.focus && !tiles.some((t) => t.k === V.focus)) V.focus = null;
   const shown = V.focus ? tiles.filter((t) => t.k === V.focus) : tiles;
   tilesEl.classList.toggle('focus', !!V.focus);
-  tilesEl.innerHTML = shown.map((t) => `<div class="tile ${t.cam && t.stream ? 'cam' : ''}" data-a="focusTile" data-k="${esc(t.k)}" data-uid="${t.u.id}" title="Click to ${V.focus ? 'show everyone' : 'focus'} · double-click for fullscreen">
+  tilesEl.innerHTML = shown.map((t) => `<div class="tile ${t.cam && t.stream ? 'cam' : ''} ${t.screen ? 'scr' : ''}" data-a="focusTile" data-k="${esc(t.k)}" data-uid="${t.u.id}" title="Click to ${V.focus ? 'show everyone' : 'focus'} · double-click for fullscreen">
+    ${!t.self && t.cam ? `<button class="tileVol" data-a="volBtn" data-uid="${t.u.id}" title="Volume">${I.vol}<span>${Math.round((V.volumes[t.u.id] ?? 1) * 100)}%</span></button>` : ''}
     ${t.stream ? `<div data-vid="${esc(t.k)}"></div>` : av(t.u)}
     <div class="lbl">${t.screen ? '🖥️ ' : ''}${esc(t.u.displayName)}${t.self ? ' (you)' : ''}${t.screen ? '\'s screen' : ''}${t.deaf ? I.headOff : t.muted ? I.micOff : ''}${t.net ? ` <span class="net ${t.net.cls}">${t.net.txt}</span>` : (t.screen && !t.stream ? ' · loading…' : '')}</div></div>`).join('')
     + (V.focus && tiles.length > 1 ? '' : '');
@@ -1145,7 +1562,8 @@ function renderStage() {
   if (bar) bar.innerHTML = `<button class="${V.muted ? 'off' : ''}" data-a="toggleMute" title="${V.muted ? 'Unmute' : 'Mute'}">${V.muted ? I.micOff : I.mic}</button>
     <button class="${V.deafened ? 'off' : ''}" data-a="toggleDeaf" title="${V.deafened ? 'Undeafen' : 'Deafen'}">${V.deafened ? I.headOff : I.head}</button>
     <button class="${V.cam ? 'lit' : ''}" data-a="toggleCam" title="${V.cam ? 'Turn camera off' : 'Turn camera on'}">${V.cam ? I.cam : I.camOff}</button>
-    <button class="${V.screen ? 'lit' : ''}" data-a="toggleScreen" title="${V.screen ? 'Stop sharing' : 'Share your screen'}">${I.screen}</button>
+    <button class="${V.screen ? 'lit' : ''}" data-a="toggleScreen" title="${V.screen ? 'Stop sharing' : 'Share your screen (' + (SHARE_Q[prefs.shareQ] || SHARE_Q['1080p30']).label + ')'}">${I.screen}</button>
+    ${V.guildId ? `<button data-a="soundPop" title="Soundboard">${I.sound}</button>` : ''}
     <button class="hang" data-a="leaveVoice" title="Leave">${I.hang}</button>`;
 }
 function attachStageMedia() { renderStage(); }
@@ -1155,7 +1573,8 @@ function ringToast(channelId, from) {
   if (rings.has(channelId)) return;
   const u = user(from);
   const t = document.createElement('div'); t.className = 'toast call';
-  t.innerHTML = `${av(u)}<div style="flex:1"><b>${esc(u.displayName)}</b><div style="color:var(--ink2);font-size:13px">is calling you…</div></div><button class="btn" data-k="y">Join</button><button class="btn danger" data-k="n">✕</button>`;
+  const cc = chan(channelId);
+  t.innerHTML = `${av(u)}<div style="flex:1"><b>${esc(u.displayName)}</b><div style="color:var(--ink2);font-size:13px">${cc?.kind === 'group' ? `started a call in ${esc(chanTitle(cc))}` : 'is calling you…'}</div></div><button class="btn" data-k="y">Join</button><button class="btn danger" data-k="n">✕</button>`;
   $('#toasts').append(t);
   sfx.ring(); const iv = setInterval(sfx.ring, 2200);
   const to = setTimeout(() => stopRing(channelId), 30000);
