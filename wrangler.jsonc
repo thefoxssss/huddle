@@ -7,6 +7,6 @@
   "durable_objects": { "bindings": [{ "name": "HUB", "class_name": "Hub" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Hub"] }],
   "observability": { "enabled": true },
-  "vars": { "TURN_KEY_ID": "60f02effe708fc0357799493c31ce496" },
+  "vars": { "TURN_KEY_ID": "7e3d1141b5d3d3e53ec0656ee908a5c0" },
   "keep_vars": true
 }
