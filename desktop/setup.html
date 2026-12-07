@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Huddle</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<style>
+body{margin:0;height:100vh;display:grid;place-items:center;background:#0d0f14;color:#e8eaf0;font:16px/1.5 "Segoe UI",system-ui,sans-serif}
+form{width:min(420px,90vw);background:#13161d;border:1px solid #2a2f3d;border-radius:20px;padding:30px}
+h1{margin:0 0 4px;font-size:26px}p{color:#a9afc0;margin:0 0 20px}
+label{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:#a9afc0}
+input{width:100%;box-sizing:border-box;margin:6px 0 18px;background:#0d0f14;border:1px solid #2a2f3d;border-radius:10px;padding:12px;color:#e8eaf0;font-size:16px;outline:none}
+input:focus{border-color:#3ddc97}
+button{width:100%;background:#3ddc97;color:#062014;border:0;border-radius:10px;padding:13px;font-weight:800;font-size:16px;cursor:pointer}
+</style></head><body>
+<form id="f"><h1>Welcome to Huddle</h1><p>Enter the server address your friend gave you.</p>
+<label for="u">Server address</label><input id="u" placeholder="your-huddle.onrender.com" required autofocus>
+<button>Connect</button></form>
+<script>
+const q = new URLSearchParams(location.search).get('current');
+if (q) document.getElementById('u').value = q;
+document.getElementById('f').onsubmit = (e) => { e.preventDefault(); window.huddleDesktop.setServer(document.getElementById('u').value); };
+</script></body></html>

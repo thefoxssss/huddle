@@ -1,0 +1,118 @@
+// Huddle desktop: a Windows shell around your Huddle server.
+const { app, BrowserWindow, session, desktopCapturer, ipcMain, shell, Tray, Menu, nativeImage, Notification } = require('electron');
+const path = require('path');
+const fs = require('fs');
+
+const BUNDLED = (() => { try { return require('./config.json'); } catch { return {}; } })();
+const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
+const readSettings = () => { try { return JSON.parse(fs.readFileSync(settingsFile(), 'utf8')); } catch { return {}; } };
+const writeSettings = (s) => { try { fs.writeFileSync(settingsFile(), JSON.stringify(s, null, 2)); } catch {} };
+const serverUrl = () => (readSettings().serverUrl || BUNDLED.serverUrl || '').replace(/\/+$/, '');
+
+let win = null, tray = null, quitting = false;
+const icon = path.join(__dirname, 'build', 'icon.png');
+
+if (!app.requestSingleInstanceLock()) app.quit();
+app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } });
+app.setAppUserModelId('com.huddle.desktop');
+
+function originOf(u) { try { return new URL(u).origin; } catch { return ''; } }
+
+function loadApp() {
+  const url = serverUrl();
+  if (!url) return win.loadFile(path.join(__dirname, 'setup.html'));
+  win.loadURL(url + '/app').catch(() => {});
+}
+
+function createWindow() {
+  win = new BrowserWindow({
+    width: 1280, height: 820, minWidth: 420, minHeight: 500, backgroundColor: '#0d0f14', icon, title: 'Huddle',
+    autoHideMenuBar: true, show: false,
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: false },
+  });
+  win.once('ready-to-show', () => win.show());
+  win.on('close', (e) => { if (!quitting) { e.preventDefault(); win.hide(); } });
+  win.on('focus', () => win.flashFrame(false));
+
+  // Server unreachable (e.g. the free host is waking up): show a friendly retry page
+  win.webContents.on('did-fail-load', (_e, code, _desc, failedUrl, isMain) => {
+    if (!isMain || code === -3) return; // -3 = aborted (normal during navigations)
+    win.loadFile(path.join(__dirname, 'offline.html'), { query: { url: failedUrl || '' } });
+  });
+
+  // Open outside links in the real browser
+  win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:\/\//.test(url)) shell.openExternal(url); return { action: 'deny' }; });
+  win.webContents.on('will-navigate', (e, url) => {
+    const allowed = originOf(serverUrl()) && originOf(url) === originOf(serverUrl());
+    if (!allowed && !url.startsWith('file://')) { e.preventDefault(); if (/^https?:\/\//.test(url)) shell.openExternal(url); }
+  });
+  // Downloads go to the Downloads folder and show in the taskbar
+  win.webContents.session.on('will-download', (_e, item) => {
+    item.once('done', (_ev, state) => { if (state === 'completed') shell.showItemInFolder(item.getSavePath()); });
+  });
+
+  loadApp();
+}
+
+// Screen share: ask the page to show its picker, then hand the chosen source to Chromium
+let pickSeq = 0; const pickWaiters = new Map();
+ipcMain.on('screen:picked', (_e, { reqId, choice }) => { const w = pickWaiters.get(reqId); if (w) { pickWaiters.delete(reqId); w(choice); } });
+
+function setupSession() {
+  const ses = session.defaultSession;
+  const trusted = (u) => { const o = originOf(serverUrl()); return !!o && originOf(u) === o; };
+  ses.setPermissionRequestHandler((wc, permission, cb, details) => {
+    const ok = ['media', 'notifications', 'display-capture', 'clipboard-sanitized-write', 'fullscreen', 'speaker-selection'].includes(permission);
+    cb(ok && trusted(details.requestingUrl || wc.getURL()));
+  });
+  ses.setPermissionCheckHandler((wc, permission, origin) => trusted(origin) && ['media', 'notifications', 'display-capture', 'clipboard-sanitized-write', 'fullscreen', 'speaker-selection'].includes(permission));
+  ses.setDisplayMediaRequestHandler(async (request, callback) => {
+    try {
+      const sources = await desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 320, height: 180 }, fetchWindowIcons: false });
+      const list = sources.filter((s) => s.name !== 'Huddle' || s.id.startsWith('screen')).map((s) => ({ id: s.id, name: s.name, thumbnail: s.thumbnail.toDataURL() }));
+      const reqId = ++pickSeq;
+      const choice = await new Promise((res) => { pickWaiters.set(reqId, res); win.webContents.send('screen:pick', { reqId, sources: list }); setTimeout(() => { if (pickWaiters.has(reqId)) { pickWaiters.delete(reqId); res(null); } }, 120000); });
+      const src = choice && sources.find((s) => s.id === choice.id);
+      if (!src) return callback({});
+      callback(choice.audio && process.platform === 'win32' ? { video: src, audio: 'loopback' } : { video: src });
+    } catch (e) { console.error(e); callback({}); }
+  }, { useSystemPicker: false });
+}
+
+ipcMain.on('flash', () => { if (win && !win.isFocused()) win.flashFrame(true); });
+ipcMain.on('badge', (_e, n) => {
+  if (!win) return;
+  if (process.platform === 'win32') win.setOverlayIcon(n > 0 ? nativeImage.createFromPath(path.join(__dirname, 'build', 'badge.png')) : null, n > 0 ? `${n} unread` : '');
+  else app.setBadgeCount?.(n);
+  tray?.setToolTip(n > 0 ? `Huddle — ${n} unread` : 'Huddle');
+});
+ipcMain.handle('server:get', () => serverUrl());
+ipcMain.on('server:set', (_e, url) => {
+  let u = String(url || '').trim();
+  if (u && !/^https?:\/\//i.test(u)) u = 'https://' + u;
+  const s = readSettings(); s.serverUrl = u.replace(/\/+$/, ''); writeSettings(s);
+  setupSession(); loadApp();
+});
+ipcMain.on('server:change', () => { const s = readSettings(); delete s.serverUrl; writeSettings(s); win.loadFile(path.join(__dirname, 'setup.html'), { query: { current: serverUrl() } }); });
+ipcMain.on('retry', () => loadApp());
+
+function createTray() {
+  tray = new Tray(nativeImage.createFromPath(path.join(__dirname, 'build', 'tray.png')));
+  tray.setToolTip('Huddle');
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: 'Open Huddle', click: () => { win.show(); win.focus(); } },
+    { label: 'Start with Windows', type: 'checkbox', checked: app.getLoginItemSettings().openAtLogin, click: (i) => app.setLoginItemSettings({ openAtLogin: i.checked }) },
+    { type: 'separator' },
+    { label: 'Quit Huddle', click: () => { quitting = true; app.quit(); } },
+  ]));
+  tray.on('click', () => { win.isVisible() && win.isFocused() ? win.hide() : (win.show(), win.focus()); });
+}
+
+app.whenReady().then(() => {
+  Menu.setApplicationMenu(null);
+  setupSession();
+  createWindow();
+  createTray();
+});
+app.on('before-quit', () => { quitting = true; });
+app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });

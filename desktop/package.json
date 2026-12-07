@@ -1,0 +1,48 @@
+{
+  "name": "huddle",
+  "productName": "Huddle",
+  "version": "1.0.0",
+  "description": "Huddle - hang out with your friends",
+  "author": "Matthew",
+  "main": "main.js",
+  "scripts": {
+    "dist": "electron-builder --win nsis --x64 --publish never"
+  },
+  "build": {
+    "appId": "com.huddle.desktop",
+    "productName": "Huddle",
+    "files": [
+      "main.js",
+      "preload.js",
+      "setup.html",
+      "offline.html",
+      "config.json",
+      "build/*.png"
+    ],
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "win": {
+      "icon": "build/icon.ico",
+      "target": [
+        "nsis"
+      ]
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Huddle",
+      "runAfterFinish": true,
+      "artifactName": "Huddle-Setup.${ext}"
+    }
+  },
+  "devDependencies": {
+    "electron": "38.8.6",
+    "electron-builder": "26.18.0"
+  }
+}
