@@ -9,6 +9,7 @@ export default {
   async fetch(req, env) {
     const p = new URL(req.url).pathname;
     if (p === '/download') return Response.redirect(env.DOWNLOAD_URL || DEFAULT_DOWNLOAD, 302);
+    if (p === '/download/zip') return Response.redirect('https://github.com/thefoxssss/huddle/releases/latest/download/Huddle-Windows.zip', 302);
     if (p === '/ws' || p.startsWith('/api/') || p.startsWith('/f/')) {
       return env.HUB.get(env.HUB.idFromName('main')).fetch(req);
     }

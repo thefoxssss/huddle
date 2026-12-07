@@ -6,7 +6,7 @@
   "author": "Matthew",
   "main": "main.js",
   "scripts": {
-    "dist": "electron-builder --win nsis --x64 --publish never"
+    "dist": "electron-builder --win nsis zip --x64 --publish never"
   },
   "build": {
     "appId": "com.huddle.desktop",
@@ -26,8 +26,10 @@
     "win": {
       "icon": "build/icon.ico",
       "target": [
-        "nsis"
-      ]
+        "nsis",
+        "zip"
+      ],
+      "artifactName": "Huddle-Windows.${ext}"
     },
     "nsis": {
       "oneClick": true,

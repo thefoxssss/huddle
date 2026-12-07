@@ -25,4 +25,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="app-v1.0.${{ github.run_number }}"
-          gh release create "$TAG" "dist/Huddle-Setup.exe" --title "Huddle for Windows (build ${{ github.run_number }})" --notes "Download Huddle-Setup.exe and run it." --latest
+          gh release create "$TAG" "dist/Huddle-Setup.exe" "dist/Huddle-Windows.zip" --title "Huddle for Windows (build ${{ github.run_number }})" --notes "Huddle-Setup.exe = installer. Huddle-Windows.zip = no-install version (unzip, run Huddle.exe)." --latest

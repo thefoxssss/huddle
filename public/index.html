@@ -5,6 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Huddle</title>
 <link rel="icon" href="/icon.svg">
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#0d0f14">
+<link rel="apple-touch-icon" href="/icon-192.png">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;800;900&display=swap" rel="stylesheet">
 <style>
 *{box-sizing:border-box}body{margin:0;min-height:100vh;background:radial-gradient(1200px 700px at 15% 0%,#16392b 0,transparent 60%),radial-gradient(900px 600px at 100% 100%,#1a2140 0,transparent 60%),#0d0f14;color:#e8eaf0;font:17px/1.55 Inter,system-ui,"Segoe UI",sans-serif;display:flex;flex-direction:column}
@@ -20,6 +23,10 @@ h1 em{font-style:normal;color:#3ddc97}
 .btn.p{background:#3ddc97;color:#062014}.btn.s{background:#222734;color:#e8eaf0}
 .btn:hover{filter:brightness(1.08)}
 .btn svg{width:20px;height:20px}
+button.btn{border:0;font:800 17px Inter,system-ui,sans-serif;cursor:pointer}
+.how{margin-top:18px;background:#13161dcc;border:1px solid #2a2f3d;border-radius:16px;padding:16px 20px;max-width:520px;font-size:15px;color:#a9afc0}
+.how b{color:#e8eaf0}.how ol{margin:8px 0 0;padding-left:20px}
+.alt{color:#a9afc0;font-size:14px;margin:18px 0 0}.alt a{color:#3ddc97}
 .invite{margin-top:26px;background:#13161dcc;border:1px solid #2a2f3d;border-radius:16px;padding:18px 20px;max-width:520px}
 .invite b{display:block;font-size:13px;text-transform:uppercase;letter-spacing:.05em;color:#6f768a;margin-bottom:6px}
 .code{display:flex;gap:10px;align-items:center}
@@ -54,15 +61,17 @@ footer{padding:20px;text-align:center;color:#6f768a;font-size:13px}
     <h1 id="h">Your crew's <em>own</em> place to hang out.</h1>
     <p class="lead">Text channels, DMs, voice chat, video, screen sharing, and a GIF library that remembers your favorites. No ads, no Nitro, just your friends.</p>
     <div class="btns">
-      <a class="btn p" href="/download" id="dl"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 5.5 10.5 4.4v7.1H3zm0 13 7.5 1.1v-7H3zm8.5 1.2L21 21v-8.4h-9.5zm0-15.4v7.2H21V3z"/></svg>Download for Windows</a>
+      <button class="btn p" id="install" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M7 10l5 5 5-5M4 21h16"/></svg>Install Huddle</button>
       <a class="btn s" href="/app" id="web">Open in browser</a>
     </div>
+    <div class="how" id="how" hidden></div>
+    <p class="alt">Prefer a classic Windows app? <a href="/download/zip">Download the .zip</a> (unzip, then run Huddle.exe) or the <a href="/download">installer .exe</a>.</p>
     <div class="invite" id="inv" hidden>
       <b>You've been invited — your code</b>
       <div class="code"><span id="code"></span><button id="copy">Copy</button></div>
       <ol class="steps"><li>Download the app (or open it in your browser)</li><li>Create an account</li><li>Click <b>+</b> → <b>Join</b> and paste the code</li></ol>
     </div>
-    <p class="note">Windows may show “Windows protected your PC” the first time, since this is a home-made app. Click <b>More info → Run anyway</b>.</p>
+    <p class="note">If Windows says “Windows protected your PC” for the .exe/.zip version, click <b>More info → Run anyway</b>. The Install button above avoids that entirely.</p>
   </section>
   <div class="mock" aria-hidden="true">
     <div class="r"><i></i><i class="on"></i><i></i><i></i></div>
@@ -86,7 +95,24 @@ footer{padding:20px;text-align:center;color:#6f768a;font-size:13px}
     document.getElementById('web').href = '/app?invite=' + encodeURIComponent(code);
     document.getElementById('copy').onclick = (e) => { navigator.clipboard?.writeText(code).then(() => { e.target.textContent = 'Copied!'; }).catch(() => {}); };
   }
-  fetch('/api/config').then(r => r.json()).then(c => { if (!c.downloadReady) { const d = document.getElementById('dl'); d.style.opacity = .5; d.title = 'Coming soon — use the browser version for now'; } }).catch(() => {});
+  let deferred = null;
+  const ib = document.getElementById('install'), how = document.getElementById('how');
+  const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+  addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); deferred = e; });
+  addEventListener('appinstalled', () => { ib.textContent = 'Installed! Open it from your Start menu or desktop'; });
+  if (standalone) { ib.textContent = 'Open Huddle'; ib.onclick = () => { location.href = document.getElementById('web').href; }; }
+  else ib.onclick = async () => {
+    if (deferred) { deferred.prompt(); const r = await deferred.userChoice; deferred = null; if (r.outcome === 'accepted') { ib.textContent = 'Installing…'; return; } }
+    const ua = navigator.userAgent;
+    const ios = /iPhone|iPad|iPod/.test(ua), android = /Android/.test(ua), safari = /Safari/.test(ua) && !/Chrome|Edg/.test(ua), firefox = /Firefox/.test(ua);
+    how.hidden = false;
+    how.innerHTML = ios ? '<b>On iPhone / iPad:</b><ol><li>Open this page in <b>Safari</b></li><li>Tap the <b>Share</b> button</li><li>Tap <b>Add to Home Screen</b></li></ol>'
+      : android ? '<b>On Android:</b><ol><li>Tap the <b>⋮</b> menu in Chrome</li><li>Tap <b>Install app</b> (or Add to Home screen)</li></ol>'
+      : (firefox || safari) ? '<b>This browser can\'t install apps.</b> Open this page in <b>Chrome</b> or <b>Edge</b> and click Install again, or just use <b>Open in browser</b>.'
+      : '<b>Almost there:</b><ol><li>Click the <b>install icon</b> at the right end of the address bar (a little monitor with an arrow)</li><li>Or open the <b>⋮ / ⋯</b> menu → <b>Cast, save and share → Install Huddle</b> (Chrome) or <b>Apps → Install Huddle</b> (Edge)</li></ol>';
+  };
+  
 }
 </script>
 </body>

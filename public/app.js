@@ -775,7 +775,7 @@ async function settingsModal(tab = settingsTab) {
       <hr class="s"><button class="btn ghost" data-a="testNotif">Send a test notification</button>`;
   } else if (tab === 'app') {
     body = desk ? `<p>You're on the Huddle desktop app ${esc(desk.version || '')}.</p><p style="color:var(--ink2)">Server: <b>${esc(location.host)}</b></p><button class="btn ghost" data-a="changeServer">Change server</button>`
-      : `<p>You're using Huddle in the browser.</p><p style="color:var(--ink2)">Get the Windows app for screen-share window picking and desktop notifications.</p><a class="btn" href="/download">Download for Windows</a>`;
+      : `<p>You're using Huddle in the browser.</p><p style="color:var(--ink2)">Install Huddle as an app: in Chrome or Edge, click the install icon at the right end of the address bar. You get its own window, a taskbar icon and notifications.</p><a class="btn" href="/" target="_blank" rel="noopener">Install options</a>`;
   }
   const w = modal(`<div class="settingsGrid"><div class="settingsNav">${[['account', 'My account'], ['voice', 'Voice & video'], ['notif', 'Notifications'], ['app', 'App']].map(([k, l]) => `<button class="${tab === k ? 'on' : ''}" data-a="setTab" data-t="${k}">${l}</button>`).join('')}</div><div>${body}</div></div>
     <div class="acts"><button class="btn ghost" data-a="closeModal">Close</button></div>`, 'wide');
