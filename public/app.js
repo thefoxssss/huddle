@@ -328,7 +328,8 @@ function profileCardHtml(u) {
   const a = hexOk(u.theme?.a) ? u.theme.a : (hexOk(u.color) ? u.color : '#5865f2');
   const b = hexOk(u.theme?.b) ? u.theme.b : 'var(--bg1)';
   const ban = safeUrl(u.banner);
-  return `<div class="pcard" style="--pa:${a};--pb:${b}"><div class="banner" style="${ban ? `background:url('${ban}') center/cover` : `background:linear-gradient(135deg, ${a}, ${b})`}"></div>
+  const bg = safeUrl(u.bg);
+  return `<div class="pcard ${bg ? 'hasBg' : ''}" style="--pa:${a};--pb:${b}${bg ? `;--pbg:url('${bg}')` : ''}"><div class="banner" style="${ban ? `background:url('${ban}') center/cover` : `background:linear-gradient(135deg, ${a}, ${b})`}"></div>
     <div class="body">${av(u, { dot: true })}<h4>${nameHtml(u)}</h4><div class="u">@${esc(u.username)}</div>
     ${u.status ? `<div class="s">${esc(u.status)}</div>` : ''}${u.bio ? `<div class="bio"><b>About me</b><p>${fmt(u.bio)}</p></div>` : ''}</div></div>`;
 }
@@ -336,8 +337,10 @@ let draftProfile = null;
 function profileTabHtml(me) {
   draftProfile = { displayName: me.displayName, status: me.status || '', bio: me.bio || '', color: me.color, banner: me.banner || null, avatar: me.avatar || null, decoration: me.decoration || '', theme: { a: me.theme?.a || me.color || '#5865f2', b: me.theme?.b || '#13161d', nameStyle: me.theme?.nameStyle || 'solid' } };
   return `<div class="profGrid"><div>
-    <div class="avEdit">${av(me)}<div class="btnRow"><button class="btn ghost sm" data-a="avatarUp">Avatar</button><button class="btn ghost sm" data-a="bannerUp">Banner</button>${me.avatar ? '<button class="btn ghost sm" data-a="avatarRm">Remove avatar</button>' : ''}${me.banner ? '<button class="btn ghost sm" data-a="bannerRm">Remove banner</button>' : ''}</div></div>
-    <p class="muted" style="margin-top:-8px">GIFs work: animated avatars and banners are free here.</p>
+    <div class="mediaRows">
+      ${[['avatar', 'Avatar', 'avatarUp', 'avatarRm'], ['banner', 'Banner', 'bannerUp', 'bannerRm'], ['bg', 'Profile background', 'bgUp', 'bgRm']].map(([f, l, up, rm]) => `<div class="mediaRow"><div class="mThumb ${f}">${f === 'avatar' ? av(me, { noDeco: true }) : safeUrl(me[f]) ? `<img src="${safeUrl(me[f])}" alt="">` : '<span>none</span>'}</div><b>${l}</b><div class="btnRow"><button class="btn ghost sm" data-a="${up}">Upload</button><button class="btn ghost sm" data-a="pickGif" data-f="${f}" data-l="${l.toLowerCase()}">★ GIF</button>${me[f] ? `<button class="btn ghost sm" data-a="${rm}">Remove</button>` : ''}</div></div>`).join('')}
+    </div>
+    <p class="muted">GIFs work everywhere, and cropping keeps them animated.</p>
     <label class="field"><span>Literature Club looks</span><div class="looks">${PROFILE_LOOKS.map((l) => `<button class="lookBtn" data-a="pfLook" data-k="${l.k}" style="--la:${l.theme.a};--lb:${l.theme.b};--lc:${l.color}"><i>${l.icon}</i><b>${l.label}</b></button>`).join('')}</div></label>
     <label class="field"><span>Display name</span><input class="input" id="pfName" maxlength="32" value="${esc(me.displayName)}"></label>
     <label class="field"><span>Status</span><input class="input" id="pfStatus" maxlength="80" value="${esc(me.status || '')}" placeholder="🎮 Playing something? Busy?"></label>
@@ -541,8 +544,8 @@ function cropImage(file, { aspect = 1, outW = 512, outH = 512, round = true, tit
       const w = modal(`<h3>${esc(title)}</h3><p class="sub">Drag to move · scroll or use the slider to zoom</p>
         <div class="cropWrap" style="width:${boxW + 40}px;height:${boxH + 40}px"><canvas id="cropCv" width="${boxW + 40}" height="${boxH + 40}"></canvas></div>
         <div class="cropZoom"><span>－</span><input type="range" id="cropZ" min="1" max="4" step="0.01" value="1"><span>＋</span></div>
-        ${isGif ? '<p class="muted">Cropping makes a still picture. To keep the animation, use “Keep animated”.</p>' : ''}
-        <div class="acts">${isGif ? '<button class="btn ghost" id="cropGif">Keep animated (no crop)</button>' : ''}<button class="btn ghost" id="cropNo">Cancel</button><button class="btn" id="cropOk">Apply</button></div>`, 'cropModal');
+        ${isGif ? '<p class="muted">✨ Animated GIF: your crop keeps the animation.</p><div class="gmProg hidden" id="cropProg"><i></i><span>Cropping your GIF…</span></div>' : ''}
+        <div class="acts">${isGif ? '<button class="btn ghost" id="cropGif">Use whole GIF</button>' : ''}<button class="btn ghost" id="cropNo">Cancel</button><button class="btn" id="cropOk">Apply</button></div>`, 'cropModal');
       const cv = $('#cropCv', w), g = cv.getContext('2d'), pad = 20;
       const base = Math.max(boxW / img.width, boxH / img.height);
       let z = 1, ox = (boxW - img.width * base) / 2, oy = (boxH - img.height * base) / 2;
@@ -570,7 +573,14 @@ function cropImage(file, { aspect = 1, outW = 512, outH = 512, round = true, tit
       w._onClose = () => { if (!done) { done = true; URL.revokeObjectURL(url); resolve(null); } };
       $('#cropNo', w).onclick = () => finish(null);
       const gifBtn = $('#cropGif', w); if (gifBtn) gifBtn.onclick = () => finish(file);
-      $('#cropOk', w).onclick = () => {
+      $('#cropOk', w).onclick = async () => {
+        const s0 = base * z;
+        if (isGif) {
+          $('#cropOk', w).disabled = true; $('#cropProg', w)?.classList.remove('hidden');
+          try { finish(await cropGifAnimated(file, { sx: -ox / s0, sy: -oy / s0, sw: boxW / s0, sh: boxH / s0 }, Math.min(outW, round ? 320 : 720), Math.min(outH, round ? 320 : 240), (f) => { const b = $('#cropProg i', w); if (b) b.style.width = Math.round(f * 100) + '%'; })); }
+          catch (e) { toast('Couldn\'t crop that GIF, using it as-is'); finish(file); }
+          return;
+        }
         const out = document.createElement('canvas'); out.width = outW; out.height = outH;
         const o = out.getContext('2d'); o.imageSmoothingQuality = 'high';
         const s = base * z; // screen px per image px
@@ -582,6 +592,46 @@ function cropImage(file, { aspect = 1, outW = 512, outH = 512, round = true, tit
     };
     img.src = url;
   });
+}
+// Crop every frame of an animated GIF and re-encode it, so the crop keeps moving
+async function cropGifAnimated(file, r, W, H, onProg) {
+  const { parseGIF, decompressFrames, GIFEncoder, quantize, applyPalette } = await loadGifkit();
+  const gif = parseGIF(await file.arrayBuffer()); const fr = decompressFrames(gif, true);
+  if (fr.length < 2) throw new Error('not animated');
+  const GW = gif.lsd.width, GH = gif.lsd.height;
+  const full = document.createElement('canvas'); full.width = GW; full.height = GH; const fc = full.getContext('2d');
+  const patch = document.createElement('canvas'); const pc = patch.getContext('2d');
+  const out = document.createElement('canvas'); out.width = W; out.height = H; const oc = out.getContext('2d', { willReadFrequently: true });
+  const enc = GIFEncoder(); const list = fr.slice(0, 150);
+  for (let i = 0; i < list.length; i++) {
+    const f = list[i], { width: pw, height: ph, left, top } = f.dims;
+    const restore = f.disposalType === 3 ? fc.getImageData(0, 0, GW, GH) : null;
+    patch.width = pw; patch.height = ph; pc.putImageData(new ImageData(f.patch, pw, ph), 0, 0); fc.drawImage(patch, left, top);
+    oc.clearRect(0, 0, W, H); oc.drawImage(full, r.sx, r.sy, r.sw, r.sh, 0, 0, W, H);
+    const { data } = oc.getImageData(0, 0, W, H); const pal = quantize(data, 256, { format: 'rgb565' });
+    enc.writeFrame(applyPalette(data, pal, 'rgb565'), W, H, { palette: pal, delay: Math.max(20, f.delay || 100) });
+    if (f.disposalType === 2) fc.clearRect(left, top, pw, ph); else if (restore) fc.putImageData(restore, 0, 0);
+    onProg?.((i + 1) / list.length); if (i % 4 === 3) await new Promise((res) => setTimeout(res, 0));
+  }
+  enc.finish();
+  return new File([enc.bytes()], (file.name || 'image').replace(/\.[a-z0-9]+$/i, '') + '-crop.gif', { type: 'image/gif' });
+}
+// Choose a GIF for avatar / banner / background: from your ★ favorites or GIF search
+function gifChooser(field, label) {
+  let tab = 'favs', q = '', results = [];
+  const w = modal(`<h3>Pick a GIF for your ${esc(label)}</h3><p class="sub">From your saved GIFs${CONFIG.gifSearch ? ' or GIF search' : ''}. Tip: “Upload” lets you crop your own.</p>
+    <div class="seg" id="gcTabs"><button class="on" data-t="favs">★ My GIFs</button>${CONFIG.gifSearch ? '<button data-t="search">Search</button>' : ''}</div>
+    <input class="input hidden" id="gcQ" placeholder="Search GIFs" autocomplete="off"><div class="gcGrid gifGrid" id="gcGrid"></div>
+    <div class="acts"><button class="btn ghost" data-a="closeModal">Cancel</button></div>`, 'gcModal');
+  const draw = () => {
+    const list = tab === 'favs' ? S.gifs.map((g) => ({ url: g.url, preview: g.url })) : results;
+    $('#gcGrid', w).innerHTML = list.map((g) => `<div class="g" data-pick="${safeUrl(g.url)}"><img src="${safeUrl(g.preview || g.url)}" loading="lazy" alt=""></div>`).join('')
+      || `<div class="gifEmpty">${tab === 'favs' ? 'No saved GIFs yet. Star some in the GIF picker, or use Search.' : q ? 'Nothing found.' : 'Type to search.'}</div>`;
+  };
+  $('#gcTabs', w).onclick = (e) => { const t = e.target.closest('[data-t]')?.dataset.t; if (!t) return; tab = t; $$('#gcTabs button', w).forEach((b) => b.classList.toggle('on', b.dataset.t === t)); $('#gcQ', w).classList.toggle('hidden', t !== 'search'); if (t === 'search') { $('#gcQ', w).focus(); if (!results.length) gifFetch('', 1).then((j) => { results = j.results || []; draw(); }); } draw(); };
+  let t0 = 0; $('#gcQ', w).oninput = (e) => { clearTimeout(t0); t0 = setTimeout(async () => { q = e.target.value.trim(); const j = await gifFetch(q, 1); results = j.results || []; draw(); }, 300); };
+  $('#gcGrid', w).onclick = async (e) => { const url = e.target.closest('[data-pick]')?.dataset.pick; if (!url) return; const r = await call('profile:update', { [field]: url }); if (r.user) { S.users.set(S.me.id, { ...S.users.get(S.me.id), ...r.user, online: true }); toast('Looking good ✨'); settingsModal('profile'); } };
+  draw();
 }
 async function pickAndCrop(opts, then) {
   pickFiles('image/*', false, async ([f]) => {
@@ -1704,6 +1754,9 @@ const A = {
   avatarRm: async () => { await call('profile:update', { avatar: null }); setTimeout(() => settingsModal(settingsTab), 150); },
   bannerUp: () => pickAndCrop({ title: 'Crop your banner', aspect: 3, outW: 1200, outH: 400, round: false }, async (url) => { await call('profile:update', { banner: url }); setTimeout(() => settingsModal('profile'), 150); }),
   bannerRm: async () => { await call('profile:update', { banner: null }); setTimeout(() => settingsModal('profile'), 150); },
+  bgUp: () => pickAndCrop({ title: 'Crop your profile background', aspect: 0.75, outW: 600, outH: 800, round: false }, async (url) => { await call('profile:update', { bg: url }); setTimeout(() => settingsModal('profile'), 150); }),
+  bgRm: async () => { await call('profile:update', { bg: null }); setTimeout(() => settingsModal('profile'), 150); },
+  pickGif: (el) => gifChooser(el.dataset.f, el.dataset.l),
   pfColor: (el) => { draftProfile.color = el.dataset.c; $$('.sw').forEach((x) => x.classList.toggle('on', x === el)); renderProfilePreview(); },
   pfNameStyle: (el) => { draftProfile.theme.nameStyle = el.dataset.k; $$('.chip[data-a="pfNameStyle"]').forEach((x) => x.classList.toggle('on', x === el)); renderProfilePreview(); },
   pfDeco: (el) => { draftProfile.decoration = el.dataset.k; $$('.decoOpt').forEach((x) => x.classList.toggle('on', x === el)); renderProfilePreview(); },

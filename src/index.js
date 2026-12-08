@@ -74,7 +74,7 @@ export class Hub extends DurableObject {
     for (const s of stmts.split(';').map((x) => x.trim()).filter(Boolean)) this.run(s);
     const addCol = (t, c, def) => { if (!this.all(`PRAGMA table_info(${t})`).some((r) => r.name === c)) this.run(`ALTER TABLE ${t} ADD COLUMN ${c} ${def}`); };
     addCol('users', 'banner', 'TEXT'); addCol('users', 'bio', "TEXT DEFAULT ''"); addCol('users', 'theme', 'TEXT');
-    addCol('users', 'decoration', 'TEXT'); addCol('users', 'settings', 'TEXT');
+    addCol('users', 'decoration', 'TEXT'); addCol('users', 'settings', 'TEXT'); addCol('users', 'bg', 'TEXT');
     addCol('channels', 'icon', 'TEXT'); addCol('channels', 'owner_id', 'INTEGER');
     this.run('CREATE TABLE IF NOT EXISTS emojis (id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL, name TEXT NOT NULL, url TEXT NOT NULL, created_by INTEGER, created_at INTEGER, UNIQUE (guild_id, name))');
     this.run('CREATE TABLE IF NOT EXISTS sounds (id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL, name TEXT NOT NULL, url TEXT NOT NULL, emoji TEXT, created_by INTEGER, created_at INTEGER)');
@@ -84,7 +84,7 @@ export class Hub extends DurableObject {
   pub(u) {
     if (!u) return u;
     let theme = null; try { theme = u.theme ? JSON.parse(u.theme) : null; } catch {}
-    return { id: u.id, username: u.username, displayName: u.display_name, avatar: u.avatar, status: u.status, color: u.color, banner: u.banner || null, bio: u.bio || '', theme, decoration: u.decoration || null };
+    return { id: u.id, username: u.username, displayName: u.display_name, avatar: u.avatar, status: u.status, color: u.color, banner: u.banner || null, bg: u.bg || null, bio: u.bio || '', theme, decoration: u.decoration || null };
   }
   userById(id) { return this.one('SELECT * FROM users WHERE id=?', id); }
   userFromToken(token) { return token ? this.one('SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=?', token) : null; }
@@ -529,11 +529,13 @@ export class Hub extends DurableObject {
       }
       case 'profile:update': {
         if (d.displayName !== undefined) this.run('UPDATE users SET display_name=? WHERE id=?', clean(d.displayName, 32).trim() || 'user', me);
-        if (d.avatar !== undefined) this.run('UPDATE users SET avatar=? WHERE id=?', d.avatar ? clean(d.avatar, 300) : null, me);
+        if (d.avatar !== undefined) this.run('UPDATE users SET avatar=? WHERE id=?', d.avatar ? (((x) => x.startsWith('/f/') || /^https:\/\/[a-z0-9.-]*klipy\.com\//i.test(x) || /^https:\/\/media\d*\.giphy\.com\//i.test(x) ? x : null)(clean(d.avatar, 400))) : null, me);
         if (d.status !== undefined) this.run('UPDATE users SET status=? WHERE id=?', clean(d.status, 80), me);
         if (d.color !== undefined && /^#[0-9a-f]{6}$/i.test(d.color)) this.run('UPDATE users SET color=? WHERE id=?', d.color, me);
-        if (d.banner !== undefined) this.run('UPDATE users SET banner=? WHERE id=?', d.banner ? clean(d.banner, 300) : null, me);
+        if (d.banner !== undefined) this.run('UPDATE users SET banner=? WHERE id=?', d.banner ? (((x) => x.startsWith('/f/') || /^https:\/\/[a-z0-9.-]*klipy\.com\//i.test(x) || /^https:\/\/media\d*\.giphy\.com\//i.test(x) ? x : null)(clean(d.banner, 400))) : null, me);
         if (d.bio !== undefined) this.run('UPDATE users SET bio=? WHERE id=?', clean(d.bio, 300), me);
+        const img = (v) => { const x = clean(v, 400); return x.startsWith('/f/') || /^https:\/\/[a-z0-9.-]*klipy\.com\//i.test(x) || /^https:\/\/media\d*\.giphy\.com\//i.test(x) ? x : null; };
+        if (d.bg !== undefined) this.run('UPDATE users SET bg=? WHERE id=?', d.bg ? img(d.bg) : null, me);
         if (d.decoration !== undefined) this.run('UPDATE users SET decoration=? WHERE id=?', /^[a-z0-9-]{1,30}$/.test(d.decoration || '') ? d.decoration : null, me);
         if (d.theme !== undefined) {
           const t = d.theme || {}; const hex = (x) => (/^#[0-9a-f]{6}$/i.test(x || '') ? x : null);

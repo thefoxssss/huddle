@@ -649,3 +649,22 @@ hr.s{border:0;border-top:1px solid var(--line);margin:18px 0}
 .deco-headphones::after{font-size:16px;top:-15px}
 .msg .av .deco-crown::after,.msg .av .deco-headphones::after,.msg .av .deco-raincloud::after{font-size:14px}
 .pcard .av .deco-crown::after,.pcard .av .deco-headphones::after,.pcard .av .deco-raincloud::after{font-size:26px;top:-26px}
+/* GIF / image profile media */
+.mediaRows{display:flex;flex-direction:column;gap:8px;margin-bottom:6px}
+.mediaRow{display:grid;grid-template-columns:64px 1fr auto;align-items:center;gap:12px;background:var(--bg2);border-radius:12px;padding:8px 10px}
+.mediaRow b{font-size:14px}
+.mThumb{width:64px;height:44px;border-radius:8px;overflow:hidden;background:var(--bg3);display:grid;place-items:center;font-size:11px;color:var(--ink3)}
+.mThumb img{width:100%;height:100%;object-fit:cover}
+.mThumb.avatar{background:none}.mThumb.avatar .av{width:44px;height:44px}
+.mThumb.bg{height:56px;width:44px;justify-self:center}
+.pcard.hasBg{background:linear-gradient(180deg,#0000 0,#0008 55%,#000c 100%),var(--pbg) center/cover}
+.pcard.hasBg .body{text-shadow:0 1px 3px #000c}
+.pcard.hasBg .bio{background:#000a;backdrop-filter:blur(4px)}
+.pcard.hasBg .av{border-color:#0009}
+.pcard.hasBg .banner{opacity:.92}
+.profileCard:has(.pcard.hasBg) .pcActs{background:#000c}
+.gcModal{width:min(720px,100%)}
+.gcGrid{max-height:420px;overflow-y:auto;columns:3;margin-top:10px;padding:0}
+.gcGrid .g{cursor:pointer}
+#gcQ{margin-top:10px}
+@media(max-width:600px){.mediaRow{grid-template-columns:52px 1fr}.mediaRow .btnRow{grid-column:1/-1}}
