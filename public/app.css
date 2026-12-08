@@ -776,3 +776,7 @@ hr.s{border:0;border-top:1px solid var(--line);margin:18px 0}
 .sheetList button:active{background:var(--bg3)}
 .sheetList svg{width:20px;height:20px;color:var(--ink2)}
 .sheetList button.d,.sheetList button.d svg{color:var(--bad)}
+/* keep avatar frames/decorations from overlapping the name and text */
+.msg{column-gap:8px}
+.msg>.av{overflow:visible}
+@media(max-width:700px){.msg{grid-template-columns:42px minmax(0,1fr);column-gap:14px;padding-left:10px}}
