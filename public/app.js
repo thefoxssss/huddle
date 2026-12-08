@@ -1065,17 +1065,17 @@ function markRead(chId) {
 window.addEventListener('focus', () => { if (S?.view.channelId) { markRead(S.view.channelId); renderRail(); renderSide(); } });
 
 // ---------------- navigation ----------------
-function go(view) {
+function go(view, keepDrawer = false) {
   saveDraft();
   S.view = view; S.editing = null; S.reply = null; S.unreadMark = null;
   if (view.guildId && !view.channelId) view.channelId = LS.get(`huddle_last_${view.guildId}`, null) || firstText(S.guilds.get(view.guildId));
   if (view.guildId && view.channelId && !S.guilds.get(view.guildId)?.channels.some((c) => c.id === view.channelId)) view.channelId = firstText(S.guilds.get(view.guildId));
   if (view.guildId && view.channelId && chan(view.channelId)?.kind === 'text') LS.set(`huddle_last_${view.guildId}`, view.channelId);
   LS.set('huddle_view', view);
-  $('#app').classList.remove('sideOpen');
+  if (!keepDrawer) setDrawer(null);
   renderAll();
 }
-function renderAll() { renderRail(); renderSide(); renderMain(); renderMembers(); updateTitle(); }
+function renderAll() { document.body.classList.toggle('phone', isPhone()); renderRail(); renderSide(); renderMain(); renderMembers(); updateTitle(); }
 
 // ---------------- rail ----------------
 function renderRail() {
@@ -1770,10 +1770,78 @@ document.addEventListener('mousedown', (e) => {
   if (!e.target.closest('.pop') && !e.target.closest('[data-a="gifPop"],[data-a="emojiPop"],[data-a="reactPick"],[data-a="soundPop"]')) closePops();
 });
 
+// =====================================================================
+// Phone layout: slide-out drawers, swipe gestures, bottom sheets, long-press on messages
+// =====================================================================
+const isPhone = () => matchMedia('(max-width:700px)').matches;
+function setDrawer(which) {
+  const a = $('#app'); a.classList.toggle('sideOpen', which === 'side'); a.classList.toggle('memOpen', which === 'mem'); syncScrim();
+}
+function syncScrim() {
+  const a = $('#app'); const on = isPhone() && (a.classList.contains('sideOpen') || a.classList.contains('memOpen') || !!document.querySelector('.pop'));
+  document.body.classList.toggle('scrimOn', on);
+}
+new MutationObserver(syncScrim).observe(document.body, { childList: true, subtree: true });
+$('#mScrim').addEventListener('click', () => { closePops(); setDrawer(null); });
+const membersAvailable = () => { const c = S && chan(S.view.channelId); return !!c && ((c.kind === 'text' && !!c.guildId) || c.kind === 'group'); };
+let swipe = null;
+document.addEventListener('touchstart', (e) => {
+  swipe = null;
+  if (!isPhone() || !S || e.touches.length !== 1) return;
+  if (e.target.closest('input,textarea,.pop,.modalWrap,.sheetWrap,.ctx,.profileCard,.tiles,video,pre,code,.settingsNav,.sheetReacts')) return;
+  const t = e.touches[0]; swipe = { x: t.clientX, y: t.clientY, t: Date.now() };
+}, { passive: true });
+document.addEventListener('touchend', (e) => {
+  if (!swipe) return; const t = e.changedTouches[0];
+  const dx = t.clientX - swipe.x, dy = t.clientY - swipe.y, quick = Date.now() - swipe.t < 700; swipe = null;
+  if (!quick || Math.abs(dx) < 55 || Math.abs(dy) > Math.abs(dx) * 0.7) return;
+  const a = $('#app'), side = a.classList.contains('sideOpen'), mem = a.classList.contains('memOpen');
+  if (dx > 0) { if (mem) setDrawer(null); else if (!side) setDrawer('side'); }
+  else if (side) setDrawer(null);
+  else if (!mem && membersAvailable()) { S.showMembers = true; renderMembers(); setDrawer('mem'); }
+}, { passive: true });
+// Bottom sheet (used for message actions on phones)
+function closeSheet() { const w = $('.sheetWrap'); if (!w) return; w.classList.add('out'); setTimeout(() => w.remove(), 180); }
+function sheet(html, cls = '') {
+  $('.sheetWrap')?.remove();
+  const w = document.createElement('div'); w.className = 'sheetWrap';
+  w.innerHTML = `<div class="sheet ${cls}"><div class="sheetGrab"></div>${html}</div>`;
+  const opened = Date.now();
+  w.addEventListener('click', (e) => { if (e.target === w && Date.now() - opened < 650) return; if (e.target === w || e.target.closest('[data-a]')) setTimeout(closeSheet, 0); });
+  document.body.append(w); return w;
+}
+function findMsg(id) { for (const st of Object.values(S?.msgs || {})) { const m = st.list.find((x) => x.id === id); if (m) return m; } return null; }
+function msgSheet(id) {
+  const m = findMsg(id); if (!m || m.content.startsWith('\u0001')) return;
+  const u = user(m.authorId), mine = m.authorId === S.me.id, c = chan(m.channelId), owner = c?.guildId && S.guilds.get(c.guildId)?.ownerId === S.me.id;
+  const preview = m.content ? esc(m.content.slice(0, 90)) + (m.content.length > 90 ? '…' : '') : '📎 Attachment';
+  sheet(`<div class="sheetMsg">${av(u, { noDeco: true })}<div><b>${esc(u.displayName)}</b><span>${preview}</span></div></div>
+    <div class="sheetReacts">${['👍', '😂', '❤️', '💀', '🔥', '😭', '👀'].map((e) => `<button data-a="react" data-id="${id}" data-e="${e}">${e}</button>`).join('')}<button data-a="reactPick" data-id="${id}" title="More">${I.smile}</button></div>
+    <div class="sheetList"><button data-a="reply" data-id="${id}">${I.reply}<span>Reply</span></button>
+    ${m.content ? `<button data-a="copyMsg" data-id="${id}">${I.clip}<span>Copy text</span></button>` : ''}
+    ${mine ? `<button data-a="edit" data-id="${id}">${I.edit}<span>Edit message</span></button>` : ''}
+    <button data-a="profile" data-uid="${u.id}">${I.users}<span>View profile</span></button>
+    ${mine || owner ? `<button class="d" data-a="delMsg" data-id="${id}">${I.trash}<span>Delete message</span></button>` : ''}</div>`);
+}
+// Long-press a message (or right-click on phones) for actions
+let press = null;
+const endPress = () => { if (press) { clearTimeout(press.timer); press.m.classList.remove('pressing'); press = null; } };
+document.addEventListener('touchstart', (e) => {
+  endPress();
+  const m = e.target.closest('#msgs .msg[id^="m"]'); if (!m || !isPhone() || m.classList.contains('sys')) return;
+  if (e.target.closest('a,button,video,audio,textarea,input,.editBox,.reacts')) return;
+  const t = e.touches[0]; m.classList.add('pressing');
+  press = { m, x: t.clientX, y: t.clientY, timer: setTimeout(() => { const id = +m.id.slice(1); endPress(); navigator.vibrate?.(12); msgSheet(id); }, 420) };
+}, { passive: true });
+document.addEventListener('touchmove', (e) => { if (press && Math.hypot(e.touches[0].clientX - press.x, e.touches[0].clientY - press.y) > 10) endPress(); }, { passive: true });
+document.addEventListener('touchend', endPress); document.addEventListener('touchcancel', endPress);
+document.addEventListener('contextmenu', (e) => { if (isPhone() && e.target.closest('#msgs .msg')) e.preventDefault(); });
+matchMedia('(max-width:700px)').addEventListener('change', () => { setDrawer(null); });
+
 // ---------------- click actions ----------------
 const A = {
-  home: () => go({ home: true }),
-  guild: (el) => go({ guildId: +el.dataset.id }),
+  home: (el) => go({ home: true }, !!el?.closest?.('#rail')),
+  guild: (el) => go({ guildId: +el.dataset.id }, true),
   chan: (el) => go({ guildId: S.view.guildId, channelId: +el.dataset.id }),
   voiceChan: (el) => { const id = +el.dataset.id; go({ guildId: S.view.guildId, channelId: id }); if (V.channelId !== id) joinVoice(id); },
   joinVoice: (el) => joinVoice(+el.dataset.id),
@@ -1794,8 +1862,12 @@ const A = {
   renameChan: (el) => { $('.ctx')?.remove(); const c = chan(+el.dataset.id); promptModal('Rename channel', 'Channel name', c.name, (v) => call('channel:update', { channelId: c.id, name: v })); },
   delChan: (el) => { $('.ctx')?.remove(); const c = chan(+el.dataset.id); confirmModal(`Delete #${c.name}?`, 'All its messages will be gone for good.', 'Delete', () => call('channel:delete', { channelId: c.id })); },
   editTopic: (el) => { const c = chan(+el.dataset.id); if (c.kind !== 'text') return; promptModal('Channel topic', 'Topic', c.topic || '', (v) => call('channel:update', { channelId: c.id, topic: v })); },
-  toggleMembers: () => { S.showMembers = !S.showMembers; LS.set('huddle_members', S.showMembers); renderMembers(); renderMainHead(); },
-  sideToggle: () => $('#app').classList.toggle('sideOpen'),
+  toggleMembers: () => {
+    if (isPhone()) { S.showMembers = true; renderMembers(); return setDrawer($('#app').classList.contains('memOpen') ? null : 'mem'); }
+    S.showMembers = !S.showMembers; LS.set('huddle_members', S.showMembers); renderMembers(); renderMainHead(); },
+  sideToggle: () => setDrawer($('#app').classList.contains('sideOpen') ? null : 'side'),
+  copyMsg: (el) => { const m = findMsg(+el.dataset.id); (navigator.clipboard?.writeText(m?.content || '') || Promise.reject()).then(() => toast('Copied')).catch(() => toast('Couldn\'t copy')); },
+  msgMore: (el) => msgSheet(+el.dataset.id),
   settings: (el) => { $('.profileCard')?.remove(); settingsModal(el?.dataset?.t || settingsTab); }, setTab: (el) => settingsModal(el.dataset.t),
   logout: () => { closeModal(); logout(); },
   avatarUp: () => pickAndCrop({ title: 'Crop your profile picture', aspect: 1, outW: 512, outH: 512, round: true }, async (url) => { await call('profile:update', { avatar: url }); setTimeout(() => settingsModal(settingsTab), 150); }),
