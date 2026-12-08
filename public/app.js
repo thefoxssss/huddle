@@ -2322,6 +2322,14 @@ async function fixAudio(manual) {
   if (actx.state !== 'running') setBypass(true);
   if (manual) { for (const p of [...V.peers.values()]) resetPeer(p, 'manual fix'); toast('Audio reset 🔧'); }
 }
+// Starting/stopping a screen share (Windows grabs the PC's sound at that moment) can leave call audio silent even
+// though everything reports "running". Quietly rebuild the speaker output, like the 🔧 button minus the reconnect.
+function refreshOutput() {
+  if (!V.channelId) return;
+  setBypass(false); rebuildAudio(); actx?.resume().catch(() => {});
+  for (const p of V.peers.values()) for (const a of p.audio.values()) a.play().catch(() => {});
+  applyVolumes(); applyOutput();
+}
 setInterval(() => {
   if (!V.channelId || !actx) return;
   if (actx.state === 'running') { audioBad = 0; if (audioBypass) setBypass(false); return; }
@@ -2386,7 +2394,7 @@ async function startScreen() {
   if (at) at.contentHint = 'music';
   else if (prefs.shareAudio !== false && !desk) shareAudioTip();
   V.screen = true; V.hidePreview = false; for (const p of V.peers.values()) p.watching = false; addLocal(V.screenStream); await pushState(); V.focus = 'me:screen'; renderSide(); renderStage();
-  setTimeout(() => fixAudio(false), 800);
+  setTimeout(refreshOutput, 1200); setTimeout(() => fixAudio(false), 3500);
 }
 // Desktop app: sound for screen shares comes from a small Windows helper that leaves Huddle's own audio out
 // (window share = just that app's sound; screen share = everything except Huddle), so friends never hear themselves.
@@ -2434,7 +2442,7 @@ function shareAudioTip() {
   const kill = setTimeout(() => t.remove(), 20000);
   t.onclick = async (e) => { const k = e.target.closest('button')?.dataset.k; if (!k) return; clearTimeout(kill); t.remove(); if (k === 'again') { stopScreen(); startScreen(); } };
 }
-function stopScreen() { appAudioStop(); setTimeout(() => fixAudio(false), 600); if (!V.screenStream) return; removeLocal(V.screenStream); V.screenStream = null; V.screen = false; if (V.focus === 'me:screen') V.focus = null; pushState(); renderSide(); renderStage(); }
+function stopScreen() { appAudioStop(); setTimeout(refreshOutput, 900); if (!V.screenStream) return; removeLocal(V.screenStream); V.screenStream = null; V.screen = false; if (V.focus === 'me:screen') V.focus = null; pushState(); renderSide(); renderStage(); }
 
 // speaking meters
 function meter(uid, stream, sid = 'local') {
