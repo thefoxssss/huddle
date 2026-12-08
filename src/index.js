@@ -178,7 +178,7 @@ export class Hub extends DurableObject {
   toChannel(c, ev, data, exceptWs) { this.toUsers(this.channelUsers(c), ev, data, exceptWs); }
   toGuild(gid, ev, data) { this.toUsers(this.guildUsers(gid), ev, data); }
   broadcastGuild(gid) { const g = this.one('SELECT * FROM guilds WHERE id=?', gid); if (g) this.toGuild(gid, 'guild:update', this.guildOut(g)); }
-  activityOf(uid) { for (const s of this.socks()) if (s.a.uid === uid && s.a.activity) return s.a.activity; return null; }
+  activityOf(uid) { let best = null; for (const s of this.socks()) if (s.a.uid === uid && s.a.activity && (!best || s.a.activity.since > best.since)) best = s.a.activity; return best; }
   userOut(u) { return u ? { ...this.pub(u), online: this.online(u.id), activity: this.activityOf(u.id) } : u; }
   broadcastUser(uid) { const u = this.userById(uid); if (u) this.toUsers(this.knownUserIds(uid), 'user:update', this.userOut(u)); }
   voiceList(gid) {

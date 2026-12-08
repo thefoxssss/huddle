@@ -211,7 +211,10 @@ async function loadGameDb() {
 function pickGame(list) {
   let best = null;
   for (const p of list) {
-    const n = p.exe.toLowerCase(); let game = customGames[n] || KNOWN[n] || dbMatch(n.replace(/\.exe$/, ''), p.path) || null; let score = p.mem; const listed = !!game;
+    const n = p.exe.toLowerCase();
+    // only count something as "playing" while it has a real open window: games often leave a hidden process running after you quit
+    if (!p.title && !p.fg) continue;
+    let game = customGames[n] || KNOWN[n] || dbMatch(n.replace(/\.exe$/, ''), p.path) || null; let score = p.mem; const listed = !!game;
     if (!game && p.path && !SKIP_EXE.test(n)) { for (const re of GAME_DIRS) { const m = re.exec(p.path); if (m && !SKIP_DIR.test(m[1])) { game = pretty(m[1]); break; } } if (game && p.mem < 120e6) game = null; }
     // anything running fullscreen in front (that isn't a browser/video player/etc.) is almost certainly a game
     if (!game && p.full && !NOT_GAMES.test(n) && !/\\windows\\/i.test(p.path)) { game = appName(p); score = 1e15; }
@@ -254,7 +257,7 @@ ipcMain.handle('games:running', () => new Promise((resolve) => listProcs((list) 
     .slice(0, 40).map((p) => ({ exe: p.exe, name: appName(p), title: p.title.slice(0, 80) })));
 })));
 ipcMain.on('game:get', (e) => { e.returnValue = lastGame; });
-app.whenReady().then(() => { if (process.platform === 'win32') { loadGameDb(); setTimeout(scanGames, 4000); setInterval(scanGames, 15000); setInterval(loadGameDb, 6 * 36e5); } });
+app.whenReady().then(() => { if (process.platform === 'win32') { loadGameDb(); setTimeout(scanGames, 3000); setInterval(scanGames, 6000); setInterval(loadGameDb, 6 * 36e5); } });
 
 // Voice command: "Huddle, clip it" via Windows' built-in offline speech recognizer (System.Speech)
 let voiceProc = null;
