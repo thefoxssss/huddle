@@ -1,0 +1,189 @@
+// Huddle app-audio helper (Windows 10 2004+ / Windows 11).
+// Captures sound for screen sharing using Windows' per-process loopback:
+//   appaudio.exe window <hwnd>    -> only the audio of the app that owns that window (and its child processes)
+//   appaudio.exe include <pid>    -> only the audio of that process tree
+//   appaudio.exe exclude <pid>    -> all PC audio EXCEPT that process tree (used to leave Huddle's own call audio out)
+// Output: raw PCM on stdout, 48000 Hz, 16-bit, stereo, interleaved. Status lines go to stderr.
+// Exits when stdin closes (the desktop app quit or stopped sharing).
+// Written for the C# 5 compiler that ships with .NET Framework 4 so it builds with csc.exe on any Windows.
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Threading;
+
+namespace HuddleAppAudio
+{
+    [ComImport, Guid("72A22D78-CDE4-431D-B8CC-843A71199B6D"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IActivateAudioInterfaceAsyncOperation
+    {
+        void GetActivateResult(out int activateResult, [MarshalAs(UnmanagedType.IUnknown)] out object activatedInterface);
+    }
+
+    [ComImport, Guid("41D949AB-9862-444A-80F6-C261334DA5EB"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IActivateAudioInterfaceCompletionHandler
+    {
+        void ActivateCompleted(IActivateAudioInterfaceAsyncOperation activateOperation);
+    }
+
+    // marker interface: the completion handler has to be callable from any thread
+    [ComImport, Guid("94EA2B94-E9CC-49E0-C0FF-EE64CA8F5B90"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IAgileObject { }
+
+    [ComImport, Guid("1CB9AD4C-DBFA-4C32-B178-C2F568A703B2"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IAudioClient
+    {
+        [PreserveSig] int Initialize(int shareMode, uint streamFlags, long hnsBufferDuration, long hnsPeriodicity, IntPtr pFormat, IntPtr audioSessionGuid);
+        [PreserveSig] int GetBufferSize(out uint numBufferFrames);
+        [PreserveSig] int GetStreamLatency(out long hnsLatency);
+        [PreserveSig] int GetCurrentPadding(out uint numPaddingFrames);
+        [PreserveSig] int IsFormatSupported(int shareMode, IntPtr pFormat, out IntPtr closestMatch);
+        [PreserveSig] int GetMixFormat(out IntPtr deviceFormat);
+        [PreserveSig] int GetDevicePeriod(out long defaultDevicePeriod, out long minimumDevicePeriod);
+        [PreserveSig] int Start();
+        [PreserveSig] int Stop();
+        [PreserveSig] int Reset();
+        [PreserveSig] int SetEventHandle(IntPtr eventHandle);
+        [PreserveSig] int GetService([MarshalAs(UnmanagedType.LPStruct)] Guid interfaceId, [MarshalAs(UnmanagedType.IUnknown)] out object service);
+    }
+
+    [ComImport, Guid("C8ADBD64-E71E-48A0-A4DE-185C395CD317"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IAudioCaptureClient
+    {
+        [PreserveSig] int GetBuffer(out IntPtr data, out uint numFramesToRead, out uint flags, out ulong devicePosition, out ulong qpcPosition);
+        [PreserveSig] int ReleaseBuffer(uint numFramesRead);
+        [PreserveSig] int GetNextPacketSize(out uint numFramesInNextPacket);
+    }
+
+    [ComVisible(true)]
+    class Completion : IActivateAudioInterfaceCompletionHandler, IAgileObject
+    {
+        public readonly ManualResetEvent Done = new ManualResetEvent(false);
+        public void ActivateCompleted(IActivateAudioInterfaceAsyncOperation activateOperation) { Done.Set(); }
+    }
+
+    static class Program
+    {
+        const string VAD_PROCESS_LOOPBACK = "VAD\\Process_Loopback";
+        const uint AUDCLNT_STREAMFLAGS_LOOPBACK = 0x00020000;
+        const uint AUDCLNT_STREAMFLAGS_EVENTCALLBACK = 0x00040000;
+        const uint AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM = 0x80000000;
+        const uint AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY = 0x08000000;
+        const uint AUDCLNT_BUFFERFLAGS_SILENT = 0x2;
+        const int RATE = 48000, CHANNELS = 2, BITS = 16, BLOCK = CHANNELS * BITS / 8;
+
+        [DllImport("Mmdevapi.dll", ExactSpelling = true, PreserveSig = true)]
+        static extern int ActivateAudioInterfaceAsync([MarshalAs(UnmanagedType.LPWStr)] string deviceInterfacePath,
+            [MarshalAs(UnmanagedType.LPStruct)] Guid riid, IntPtr activationParams,
+            IActivateAudioInterfaceCompletionHandler completionHandler, out IActivateAudioInterfaceAsyncOperation activationOperation);
+
+        [DllImport("user32.dll")]
+        static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+
+        static void Log(string s) { try { Console.Error.WriteLine(s); Console.Error.Flush(); } catch { } }
+
+        [MTAThread]
+        static int Main(string[] args)
+        {
+            try { return Run(args); }
+            catch (Exception e) { Log("ERROR " + e.GetType().Name + ": " + e.Message); return 1; }
+        }
+
+        static int Run(string[] args)
+        {
+            if (args.Length < 2) { Log("ERROR usage: appaudio window <hwnd> | include <pid> | exclude <pid>"); return 2; }
+            string mode = args[0].ToLowerInvariant();
+            uint pid;
+            int loopbackMode; // 0 = include target process tree, 1 = exclude target process tree
+            if (mode == "window")
+            {
+                IntPtr hwnd = new IntPtr(long.Parse(args[1]));
+                GetWindowThreadProcessId(hwnd, out pid);
+                if (pid == 0) { Log("ERROR window not found"); return 3; }
+                loopbackMode = 0;
+            }
+            else if (mode == "include" || mode == "exclude")
+            {
+                pid = uint.Parse(args[1]);
+                loopbackMode = mode == "include" ? 0 : 1;
+            }
+            else { Log("ERROR unknown mode"); return 2; }
+            Log("TARGET " + pid + " " + (loopbackMode == 0 ? "include" : "exclude"));
+
+            // AUDIOCLIENT_ACTIVATION_PARAMS { ActivationType = PROCESS_LOOPBACK(1), TargetProcessId, ProcessLoopbackMode }
+            IntPtr acParams = Marshal.AllocHGlobal(12);
+            Marshal.WriteInt32(acParams, 0, 1);
+            Marshal.WriteInt32(acParams, 4, unchecked((int)pid));
+            Marshal.WriteInt32(acParams, 8, loopbackMode);
+            // PROPVARIANT { vt = VT_BLOB(65), blob = { cbSize = 12, pBlobData = acParams } }
+            int pvSize = IntPtr.Size == 8 ? 24 : 16;
+            IntPtr pv = Marshal.AllocHGlobal(pvSize);
+            for (int i = 0; i < pvSize; i++) Marshal.WriteByte(pv, i, 0);
+            Marshal.WriteInt16(pv, 0, 65);
+            Marshal.WriteInt32(pv, 8, 12);
+            Marshal.WriteIntPtr(pv, IntPtr.Size == 8 ? 16 : 12, acParams);
+
+            Completion done = new Completion();
+            IActivateAudioInterfaceAsyncOperation op;
+            int hr = ActivateAudioInterfaceAsync(VAD_PROCESS_LOOPBACK, typeof(IAudioClient).GUID, pv, done, out op);
+            if (hr < 0) { Log("ERROR activate 0x" + hr.ToString("X8")); return 4; }
+            if (!done.Done.WaitOne(5000)) { Log("ERROR activate timeout"); return 4; }
+            int activateHr; object obj;
+            op.GetActivateResult(out activateHr, out obj);
+            if (activateHr < 0 || obj == null) { Log("ERROR activate result 0x" + activateHr.ToString("X8")); return 4; }
+            IAudioClient client = (IAudioClient)obj;
+
+            // WAVEFORMATEX: PCM 48 kHz, 16-bit stereo
+            IntPtr fmt = Marshal.AllocHGlobal(18);
+            Marshal.WriteInt16(fmt, 0, 1);                 // wFormatTag = WAVE_FORMAT_PCM
+            Marshal.WriteInt16(fmt, 2, CHANNELS);          // nChannels
+            Marshal.WriteInt32(fmt, 4, RATE);              // nSamplesPerSec
+            Marshal.WriteInt32(fmt, 8, RATE * BLOCK);      // nAvgBytesPerSec
+            Marshal.WriteInt16(fmt, 12, BLOCK);            // nBlockAlign
+            Marshal.WriteInt16(fmt, 14, BITS);             // wBitsPerSample
+            Marshal.WriteInt16(fmt, 16, 0);                // cbSize
+
+            hr = client.Initialize(0, AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
+                200000 /* 20 ms */, 0, fmt, IntPtr.Zero);
+            if (hr < 0) { Log("ERROR initialize 0x" + hr.ToString("X8")); return 5; }
+
+            AutoResetEvent ready = new AutoResetEvent(false);
+            hr = client.SetEventHandle(ready.SafeWaitHandle.DangerousGetHandle());
+            if (hr < 0) { Log("ERROR event 0x" + hr.ToString("X8")); return 5; }
+            object svc;
+            hr = client.GetService(typeof(IAudioCaptureClient).GUID, out svc);
+            if (hr < 0 || svc == null) { Log("ERROR capture service 0x" + hr.ToString("X8")); return 5; }
+            IAudioCaptureClient capture = (IAudioCaptureClient)svc;
+
+            Stream stdout = Console.OpenStandardOutput();
+            bool running = true;
+            // stop when the desktop app closes our stdin
+            Thread watch = new Thread(delegate () { try { Stream sin = Console.OpenStandardInput(); byte[] b = new byte[64]; while (sin.Read(b, 0, b.Length) > 0) { } } catch { } running = false; ready.Set(); });
+            watch.IsBackground = true; watch.Start();
+
+            hr = client.Start();
+            if (hr < 0) { Log("ERROR start 0x" + hr.ToString("X8")); return 6; }
+            Log("READY " + RATE + " " + CHANNELS);
+
+            byte[] buf = new byte[RATE * BLOCK]; // up to 1 s per packet
+            while (running)
+            {
+                ready.WaitOne(200);
+                uint next;
+                while (running && capture.GetNextPacketSize(out next) >= 0 && next > 0)
+                {
+                    IntPtr data; uint frames, flags; ulong p1, p2;
+                    if (capture.GetBuffer(out data, out frames, out flags, out p1, out p2) < 0) break;
+                    int bytes = (int)frames * BLOCK;
+                    if (bytes > buf.Length) buf = new byte[bytes];
+                    if ((flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0 || data == IntPtr.Zero) Array.Clear(buf, 0, bytes);
+                    else Marshal.Copy(data, buf, 0, bytes);
+                    capture.ReleaseBuffer(frames);
+                    try { stdout.Write(buf, 0, bytes); stdout.Flush(); }
+                    catch { running = false; }
+                }
+            }
+            client.Stop();
+            return 0;
+        }
+    }
+}

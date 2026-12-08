@@ -74,6 +74,13 @@ function setupSession() {
       const choice = await new Promise((res) => { pickWaiters.set(reqId, res); win.webContents.send('screen:pick', { reqId, sources: list }); setTimeout(() => { if (pickWaiters.has(reqId)) { pickWaiters.delete(reqId); res(null); } }, 120000); });
       const src = choice && sources.find((s) => s.id === choice.id);
       if (!src) return callback({});
+      // Sound: use the per-app helper so friends never hear their own voices back.
+      // A window share sends only that app's sound; a screen share sends all PC sound except Huddle.
+      shareAudioPlan = null;
+      if (choice.audio && process.platform === 'win32' && fs.existsSync(appAudioExe())) {
+        shareAudioPlan = src.id.startsWith('window:') ? { mode: 'window', arg: String(src.id.split(':')[1] || '') } : { mode: 'exclude', arg: String(process.pid) };
+        return callback({ video: src });
+      }
       callback(choice.audio && process.platform === 'win32' ? { video: src, audio: 'loopback' } : { video: src });
     } catch (e) { console.error(e); callback({}); }
   }, { useSystemPicker: false });
@@ -208,7 +215,26 @@ ipcMain.handle('voicecmd:set', (_e, on) => {
   } catch (e) { return { ok: false, reason: e.message }; }
 });
 
-app.on('will-quit', () => { try { voiceProc?.kill(); } catch {}
+// ---- app audio for screen share (Windows per-process loopback helper) ----
+let shareAudioPlan = null, appAudioProc = null;
+function appAudioExe() { return app.isPackaged ? path.join(process.resourcesPath, 'app.asar.unpacked', 'bin', 'appaudio.exe') : path.join(__dirname, 'bin', 'appaudio.exe'); }
+function stopAppAudio() { const p = appAudioProc; appAudioProc = null; if (p) { try { p.stdin.end(); } catch {} setTimeout(() => { try { p.kill(); } catch {} }, 500); } }
+ipcMain.handle('appaudio:start', () => new Promise((resolve) => {
+  stopAppAudio();
+  const plan = shareAudioPlan; shareAudioPlan = null;
+  if (!plan) return resolve({ ok: false, reason: 'no-plan' });
+  const { spawn } = require('child_process');
+  let p; try { p = spawn(appAudioExe(), [plan.mode, plan.arg], { windowsHide: true }); } catch (e) { return resolve({ ok: false, reason: e.message }); }
+  appAudioProc = p; let settled = false, errText = '';
+  const done = (r) => { if (!settled) { settled = true; resolve(r); } };
+  p.stdout.on('data', (chunk) => { if (appAudioProc === p) win?.webContents.send('appaudio:data', chunk); });
+  p.stderr.on('data', (d) => { const t = String(d); errText += t; if (/READY/.test(t)) done({ ok: true, mode: plan.mode, rate: 48000, channels: 2 }); if (/ERROR/.test(t)) done({ ok: false, reason: t.trim().split('\n').pop() }); });
+  p.on('exit', (code) => { if (appAudioProc === p) appAudioProc = null; done({ ok: false, reason: (errText.trim().split('\n').pop() || 'exited ' + code) }); win?.webContents.send('appaudio:ended'); });
+  setTimeout(() => done({ ok: false, reason: 'timeout' }), 6000);
+}));
+ipcMain.on('appaudio:stop', () => stopAppAudio());
+
+app.on('will-quit', () => { try { voiceProc?.kill(); } catch {} stopAppAudio();
   globalShortcut.unregisterAll(); try { hook?.uIOhook.stop(); } catch {} });
 
 function createTray() {

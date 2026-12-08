@@ -2251,11 +2251,44 @@ async function startScreen() {
   } catch (e) { if (e?.name !== 'NotAllowedError') toast('Screen share didn\'t start'); return; }
   const vt = V.screenStream.getVideoTracks()[0];
   if (vt) { vt.contentHint = (SHARE_Q[prefs.shareQ] || SHARE_Q['1080p30']).fps >= 60 ? 'motion' : 'detail'; vt.onended = () => stopScreen(); }
+  if (!V.screenStream.getAudioTracks().length && prefs.shareAudio !== false && desk?.startAppAudio) { const t = await appAudioTrack(); if (t) V.screenStream.addTrack(t); }
   const at = V.screenStream.getAudioTracks()[0];
   if (at) at.contentHint = 'music';
   else if (prefs.shareAudio !== false && !desk) shareAudioTip();
   V.screen = true; addLocal(V.screenStream); await pushState(); V.focus = 'me:screen'; renderSide(); renderStage();
 }
+// Desktop app: sound for screen shares comes from a small Windows helper that leaves Huddle's own audio out
+// (window share = just that app's sound; screen share = everything except Huddle), so friends never hear themselves.
+const AA = { ctx: null, node: null, dest: null, carry: null, ready: null };
+const AA_WORKLET = `class P extends AudioWorkletProcessor{constructor(){super();this.n=48000*2*2;this.b=new Float32Array(this.n);this.w=0;this.r=0;this.port.onmessage=(e)=>{const s=new Int16Array(e.data);let w=this.w;for(let i=0;i<s.length;i++){this.b[w]=s[i]/32768;w=(w+1)%this.n}this.w=w;let have=(this.w-this.r+this.n)%this.n;if(have>48000*2*0.25)this.r=(this.w-Math.round(48000*2*0.08)+this.n)%this.n&~1}}
+process(i,o){const L=o[0][0],R=o[0][1]||o[0][0];let have=(this.w-this.r+this.n)%this.n;for(let k=0;k<L.length;k++){if(have>=2){L[k]=this.b[this.r];R[k]=this.b[(this.r+1)%this.n];this.r=(this.r+2)%this.n;have-=2}else{L[k]=0;R[k]=0}}return true}}registerProcessor('pcm-player',P)`;
+desk?.onAppAudio?.((chunk) => {
+  if (!AA.node) return;
+  let u = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk);
+  if (AA.carry) { const m = new Uint8Array(AA.carry.length + u.length); m.set(AA.carry); m.set(u, AA.carry.length); u = m; AA.carry = null; }
+  const even = u.length - (u.length % 4); if (u.length > even) AA.carry = u.slice(even);
+  if (!even) return; const out = new Uint8Array(even); out.set(u.subarray(0, even));
+  AA.node.port.postMessage(out.buffer, [out.buffer]);
+});
+desk?.onAppAudioEnded?.(() => { if (AA.node && V.screen) toast('Screen share sound stopped'); });
+async function appAudioTrack() {
+  let r; try { r = await desk.startAppAudio(); } catch (e) { r = { ok: false, reason: e.message }; }
+  if (!r?.ok) {
+    if (r?.reason && r.reason !== 'no-plan') toast(/0x80070005|denied/i.test(r.reason) ? 'Windows blocked capturing that app’s sound' : 'Couldn’t capture sound for your share (needs Windows 10 version 2004 or newer)', 6000);
+    return null;
+  }
+  try {
+    AA.ctx ||= new AudioContext({ sampleRate: 48000 });
+    if (AA.ctx.state === 'suspended') await AA.ctx.resume();
+    AA.ready ||= AA.ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([AA_WORKLET], { type: 'text/javascript' })));
+    await AA.ready;
+    AA.node = new AudioWorkletNode(AA.ctx, 'pcm-player', { numberOfInputs: 0, outputChannelCount: [2] });
+    AA.dest = AA.ctx.createMediaStreamDestination(); AA.node.connect(AA.dest); AA.carry = null;
+    toast(r.mode === 'window' ? '🔊 Sharing that app’s sound only' : '🔊 Sharing your PC sound (without Huddle, so nobody hears themselves)', 3500);
+    return AA.dest.stream.getAudioTracks()[0];
+  } catch (e) { console.warn('app audio', e); desk.stopAppAudio(); return null; }
+}
+function appAudioStop() { if (!AA.node) return; try { desk?.stopAppAudio?.(); } catch {} try { AA.node.disconnect(); } catch {} AA.dest?.stream.getTracks().forEach((t) => t.stop()); AA.node = null; AA.dest = null; AA.carry = null; }
 function shareAudioTip() {
   const t = document.createElement('div'); t.className = 'toast tipToast';
   t.innerHTML = `<b>🔇 Friends can see your screen but can't hear it.</b><br>To share sound: stop sharing, share again, pick the <b>Entire screen</b> tab (or a browser tab) and turn on <b>Share system audio</b>. Chrome can't send sound from a single app window.<div style="margin-top:8px;display:flex;gap:8px"><button class="btn sm" data-k="again">Share again</button><button class="btn ghost sm" data-k="ok">Got it</button></div>`;
@@ -2263,7 +2296,7 @@ function shareAudioTip() {
   const kill = setTimeout(() => t.remove(), 20000);
   t.onclick = async (e) => { const k = e.target.closest('button')?.dataset.k; if (!k) return; clearTimeout(kill); t.remove(); if (k === 'again') { stopScreen(); startScreen(); } };
 }
-function stopScreen() { if (!V.screenStream) return; removeLocal(V.screenStream); V.screenStream = null; V.screen = false; if (V.focus === 'me:screen') V.focus = null; pushState(); renderSide(); renderStage(); }
+function stopScreen() { appAudioStop(); if (!V.screenStream) return; removeLocal(V.screenStream); V.screenStream = null; V.screen = false; if (V.focus === 'me:screen') V.focus = null; pushState(); renderSide(); renderStage(); }
 
 // speaking meters
 function meter(uid, stream, sid = 'local') {

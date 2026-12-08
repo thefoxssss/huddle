@@ -21,6 +21,18 @@ jobs:
       - name: Stamp version
         shell: bash
         run: npm version "1.2.${{ github.run_number }}" --no-git-tag-version --allow-same-version
+      - name: Build app-audio helper
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path bin | Out-Null
+          & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /optimize+ /target:exe /platform:x64 /out:bin\appaudio.exe native\AppAudio.cs
+          if (!(Test-Path bin\appaudio.exe)) { throw "appaudio.exe was not built" }
+          $p = Start-Process -FilePath bin\appaudio.exe -NoNewWindow -Wait -PassThru -RedirectStandardError helper-err.txt
+          Get-Content helper-err.txt
+          # smoke test: try a real capture for 3 seconds (CI machines may have no audio device; this only logs)
+          $t = Start-Process -FilePath bin\appaudio.exe -ArgumentList 'exclude',"$PID" -NoNewWindow -PassThru -RedirectStandardError helper-err2.txt -RedirectStandardOutput helper-out2.raw
+          Start-Sleep -Seconds 3; if (!$t.HasExited) { Stop-Process -Id $t.Id -Force }
+          Get-Content helper-err2.txt; if (Test-Path helper-out2.raw) { "captured bytes: " + (Get-Item helper-out2.raw).Length }
       - run: npm run dist
       - name: Publish release
         shell: bash

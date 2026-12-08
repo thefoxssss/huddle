@@ -18,6 +18,7 @@
       "offline.html",
       "config.json",
       "build/*.png",
+      "bin/*.exe",
       "node_modules/**/*"
     ],
     "directories": {
@@ -44,7 +45,8 @@
       "artifactName": "Huddle-Setup.${ext}"
     },
     "asarUnpack": [
-      "node_modules/uiohook-napi/**"
+      "node_modules/uiohook-napi/**",
+      "bin/**"
     ],
     "publish": [
       {
