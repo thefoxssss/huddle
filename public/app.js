@@ -2264,19 +2264,37 @@ function rebuildAudio() {
   if (V.mic) meter(S.me.id, V.mic);
   applyVolumes(); applyOutput(); try { old?.close(); } catch {}
 }
-let audioBad = 0;
+// If Huddle's audio engine stops (device change, screen-share capture, Windows hiccup), friends would go silent.
+// Watchdog: resume it; if it won't run, play friends directly through their <audio> elements (bypass), then rebuild.
+let audioBad = 0, audioBypass = false;
+function setBypass(on) {
+  if (audioBypass === on) return; audioBypass = on;
+  for (const p of V.peers.values()) {
+    const v = V.deafened ? 0 : (V.volumes[p.uid] ?? 1);
+    for (const [sid, a] of p.audio) { const gg = p.gains?.get(sid); if (on) { a.muted = v === 0; a.volume = Math.min(1, v); try { gg?.g.disconnect(); } catch {} a.play().catch(() => {}); } else { a.muted = !!gg; try { gg?.g.connect(master); } catch {} } }
+  }
+  console.warn('voice: audio bypass', on ? 'ON' : 'off');
+}
+async function fixAudio(manual) {
+  try { await actx?.resume(); } catch {}
+  if (!actx || actx.state !== 'running' || manual) { setBypass(false); rebuildAudio(); try { await actx.resume(); } catch {} }
+  for (const p of V.peers.values()) for (const a of p.audio.values()) a.play().catch(() => {});
+  if (actx.state !== 'running') setBypass(true);
+  if (manual) { for (const p of [...V.peers.values()]) resetPeer(p, 'manual fix'); toast('Audio reset 🔧'); }
+}
 setInterval(() => {
   if (!V.channelId || !actx) return;
-  if (actx.state === 'running') { audioBad = 0; return; }
+  if (actx.state === 'running') { audioBad = 0; if (audioBypass) setBypass(false); return; }
   audioBad++; actx.resume().catch(() => {});
-  if (audioBad >= 3) { console.warn('voice: audio output stuck (' + actx.state + '), rebuilding'); audioBad = 0; rebuildAudio(); }
+  if (audioBad === 2) setBypass(true);
+  if (audioBad >= 3 && audioBad % 3 === 0) { console.warn('voice: audio output stuck (' + actx.state + '), rebuilding'); rebuildAudio(); if (audioBypass) { audioBypass = false; setBypass(true); } }
 }, 2000);
 navigator.mediaDevices?.addEventListener?.('devicechange', () => { if (!V.channelId) return; setTimeout(() => { applyOutput(); actx?.resume().catch(() => {}); }, 500); });
 function applyVolumes() {
   if (master) master.gain.value = prefs.outVol ?? 1;
   for (const p of V.peers.values()) {
     const v = V.deafened ? 0 : (V.volumes[p.uid] ?? 1);
-    for (const [sid, a] of p.audio) { const gg = p.gains?.get(sid); if (gg) gg.g.gain.value = v; else { a.volume = Math.min(1, v); a.muted = v === 0; } }
+    for (const [sid, a] of p.audio) { const gg = p.gains?.get(sid); if (gg) gg.g.gain.value = v; if (!gg || audioBypass) { a.volume = Math.min(1, v); a.muted = v === 0; } }
   }
 }
 function applyOutput() {
@@ -2317,7 +2335,7 @@ async function startScreen() {
     V.screenStream = await navigator.mediaDevices.getDisplayMedia({
       video: { frameRate: { ideal: q.fps, max: q.fps }, width: { ideal: q.w, max: q.w }, height: { ideal: q.h, max: q.h } },
       // raw computer sound (no voice processing), and leave out Huddle's own audio so friends don't hear themselves
-      audio: wantAudio ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false, suppressLocalAudioPlayback: false, restrictOwnAudio: true } : false,
+      audio: wantAudio ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false, suppressLocalAudioPlayback: false, ...(desk ? {} : { restrictOwnAudio: true }) } : false,
       systemAudio: wantAudio ? 'include' : 'exclude', windowAudio: wantAudio ? 'system' : 'exclude', selfBrowserSurface: 'exclude', surfaceSwitching: 'include',
     });
   } catch (e) { if (e?.name !== 'NotAllowedError') toast('Screen share didn\'t start'); return; }
@@ -2328,6 +2346,7 @@ async function startScreen() {
   if (at) at.contentHint = 'music';
   else if (prefs.shareAudio !== false && !desk) shareAudioTip();
   V.screen = true; addLocal(V.screenStream); await pushState(); V.focus = 'me:screen'; renderSide(); renderStage();
+  setTimeout(() => fixAudio(false), 800);
 }
 // Desktop app: sound for screen shares comes from a small Windows helper that leaves Huddle's own audio out
 // (window share = just that app's sound; screen share = everything except Huddle), so friends never hear themselves.
@@ -2374,7 +2393,7 @@ function shareAudioTip() {
   const kill = setTimeout(() => t.remove(), 20000);
   t.onclick = async (e) => { const k = e.target.closest('button')?.dataset.k; if (!k) return; clearTimeout(kill); t.remove(); if (k === 'again') { stopScreen(); startScreen(); } };
 }
-function stopScreen() { appAudioStop(); if (!V.screenStream) return; removeLocal(V.screenStream); V.screenStream = null; V.screen = false; if (V.focus === 'me:screen') V.focus = null; pushState(); renderSide(); renderStage(); }
+function stopScreen() { appAudioStop(); setTimeout(() => fixAudio(false), 600); if (!V.screenStream) return; removeLocal(V.screenStream); V.screenStream = null; V.screen = false; if (V.focus === 'me:screen') V.focus = null; pushState(); renderSide(); renderStage(); }
 
 // speaking meters
 function meter(uid, stream, sid = 'local') {
@@ -2456,6 +2475,7 @@ function renderStage() {
     <button class="${V.screen ? 'lit' : ''}" data-a="toggleScreen" title="${V.screen ? 'Stop sharing' : 'Share your screen (' + (SHARE_Q[prefs.shareQ] || SHARE_Q['1080p30']).label + ')'}">${I.screen}</button>
     ${V.guildId ? `<button data-a="soundPop" title="Soundboard">${I.sound}</button>` : ''}
     <button class="${W.state ? 'lit' : ''}" data-a="watchOpen" title="Watch YouTube together">${I.tv}</button>
+    <button data-a="fixAudio" title="Can't hear anyone? Reset audio">🔧</button>
     <button class="gclipBtn" data-a="groupClip" title="Group clip: save everyone’s view (say “Huddle, clip it” or ${esc(prefs.keys.gclip || 'set a key')})">${I.film}<span>ALL</span></button>
     ${CLIP.key ? `<button class="clipRec" data-a="saveClip" title="Save the last 30 seconds (${esc(prefs.keys.clip || 'set a key in Keybinds')})">${I.film}</button>` : ''}
     <button class="hang" data-a="leaveVoice" title="Leave">${I.hang}</button>`;
@@ -3033,7 +3053,7 @@ Object.assign(A, {
   sendSticker: async (el) => { closePops(); const r = await call('send', { channelId: S.view.channelId, content: '', stickerId: +el.dataset.id, replyTo: S.reply }); if (!r.error) { S.reply = null; renderComposerExtras(); stick = true; } },
   stickerUp: () => { const gid = S.view.guildId; if (!gid) return; closePops(); stickerUpload(gid); },
   stickerRm: async (el) => { await call('sticker:remove', { id: +el.dataset.id }); setTimeout(() => guildSettings('expr'), 200); },
-  watchOpen: () => watchModal(), saveClip: () => saveClip(), watchStop: () => api('watch:stop'),
+  watchOpen: () => watchModal(), saveClip: () => saveClip(), fixAudio: () => fixAudio(true), watchStop: () => api('watch:stop'),
   guildMenu: () => guildSettings('overview'),
   gsTab: (el) => { roleEdit = null; guildSettings(el.dataset.t); }, gsBack: (el) => guildSettings(el.dataset.t),
   roleEdit: (el) => { roleEdit = el.dataset.id === 'everyone' ? 'everyone' : +el.dataset.id; guildSettings('roles'); },
