@@ -2590,8 +2590,8 @@ function renderStage() {
     <button class="${V.screen ? 'lit' : ''}" data-a="toggleScreen" title="${V.screen ? 'Stop sharing' : 'Share your screen (' + (SHARE_Q[prefs.shareQ] || SHARE_Q['1080p30']).label + ')'}">${I.screen}</button>
     ${V.guildId ? `<button data-a="soundPop" title="Soundboard">${I.sound}</button>` : ''}
     <button class="${W.state ? 'lit' : ''}" data-a="watchOpen" title="Watch YouTube together">${I.tv}</button>
-    <button class="${GM2.game ? 'lit' : ''}" data-a="gamesOpen" title="Play a board game">🎲</button>
-    <button data-a="fixAudio" title="Can't hear anyone? Reset audio">🔧</button>
+    <button class="${GM2.game ? 'lit' : ''}" data-a="gamesOpen" title="Play a board game">${I.dice}</button>
+    <button data-a="fixAudio" title="Can't hear anyone? Reset audio">${I.wrench}</button>
     <button class="gclipBtn" data-a="groupClip" title="Group clip: save everyone’s view (say “Huddle, clip it” or ${esc(prefs.keys.gclip || 'set a key')})">${I.film}<span>ALL</span></button>
     ${CLIP.key ? `<button class="clipRec" data-a="saveClip" title="Save the last 30 seconds (${esc(prefs.keys.clip || 'set a key in Keybinds')})">${I.film}</button>` : ''}
     <button class="hang" data-a="leaveVoice" title="Leave">${I.hang}</button>`;
@@ -2762,6 +2762,8 @@ Object.assign(I, {
   poll: svg('<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>'),
   sticker: svg('<path d="M15.5 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h9l7-7V8.5z"/><path d="M14 21v-5a2 2 0 0 1 2-2h5"/><path d="M8 13s1.5 2 4 2"/><path d="M9 9h.01M15 9h.01"/>'),
   tv: svg('<rect x="2" y="7" width="20" height="14" rx="2"/><path d="M17 2l-5 5-5-5"/>'),
+  dice: svg('<rect x="3" y="3" width="18" height="18" rx="4"/><circle cx="8" cy="8" r="1.3" fill="currentColor" stroke="none"/><circle cx="16" cy="8" r="1.3" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.3" fill="currentColor" stroke="none"/><circle cx="8" cy="16" r="1.3" fill="currentColor" stroke="none"/><circle cx="16" cy="16" r="1.3" fill="currentColor" stroke="none"/>'),
+  wrench: svg('<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>'),
   shield: svg('<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>'),
   play: svg('<path d="M7 4v16l13-8z" fill="currentColor"/>'),
   pause: svg('<path d="M7 4h4v16H7zM13 4h4v16h-4z" fill="currentColor"/>'),
