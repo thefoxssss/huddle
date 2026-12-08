@@ -46,6 +46,11 @@ const sha = async (x) => b64(await crypto.subtle.digest('SHA-256', enc.encode(x)
 const code6 = () => String(crypto.getRandomValues(new Uint32Array(1))[0] % 1000000).padStart(6, '0');
 const EMAIL_RE = /^[^\s@<>"']{1,64}@[a-z0-9.-]{1,190}\.[a-z]{2,24}$/i;
 const CODE_TTL = 15 * 60 * 1000;
+// Server permissions (bit flags)
+const P = { ADMIN: 1, SERVER: 2, CHANNELS: 4, MESSAGES: 8, KICK: 16, BAN: 32, TIMEOUT: 64, ROLES: 128, PIN: 256, EXPRESSIONS: 512 };
+const ALL_PERMS = 1023;
+const DEFAULT_EVERYONE = P.CHANNELS | P.PIN | P.EXPRESSIONS;
+const likeEsc = (x) => x.replace(/[\\%_]/g, (c) => '\\' + c);
 class UserError extends Error {}
 const fail = (m) => { throw new UserError(m); };
 
@@ -83,6 +88,16 @@ export class Hub extends DurableObject {
     addCol('channels', 'icon', 'TEXT'); addCol('channels', 'owner_id', 'INTEGER');
     this.run('CREATE TABLE IF NOT EXISTS emojis (id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL, name TEXT NOT NULL, url TEXT NOT NULL, created_by INTEGER, created_at INTEGER, UNIQUE (guild_id, name))');
     this.run('CREATE TABLE IF NOT EXISTS sounds (id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL, name TEXT NOT NULL, url TEXT NOT NULL, emoji TEXT, created_by INTEGER, created_at INTEGER)');
+    addCol('messages', 'pinned_at', 'INTEGER'); addCol('messages', 'pinned_by', 'INTEGER'); addCol('messages', 'poll', 'TEXT'); addCol('messages', 'sticker', 'TEXT');
+    addCol('members', 'timeout_until', 'INTEGER'); addCol('guilds', 'everyone_perms', `INTEGER DEFAULT ${DEFAULT_EVERYONE}`);
+    this.run('CREATE INDEX IF NOT EXISTS messages_pinned_idx ON messages(channel_id, pinned_at)');
+    this.run('CREATE TABLE IF NOT EXISTS poll_votes (message_id INTEGER NOT NULL, user_id INTEGER NOT NULL, opt INTEGER NOT NULL, PRIMARY KEY (message_id, user_id, opt))');
+    this.run('CREATE TABLE IF NOT EXISTS stickers (id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL, name TEXT NOT NULL, url TEXT NOT NULL, created_by INTEGER, created_at INTEGER)');
+    this.run('CREATE TABLE IF NOT EXISTS roles (id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL, name TEXT NOT NULL, color TEXT, perms INTEGER NOT NULL DEFAULT 0, position INTEGER NOT NULL DEFAULT 1, created_at INTEGER)');
+    this.run('CREATE TABLE IF NOT EXISTS member_roles (guild_id INTEGER NOT NULL, user_id INTEGER NOT NULL, role_id INTEGER NOT NULL, PRIMARY KEY (guild_id, user_id, role_id))');
+    this.run('CREATE TABLE IF NOT EXISTS bans (guild_id INTEGER NOT NULL, user_id INTEGER NOT NULL, by_id INTEGER, reason TEXT, at INTEGER, PRIMARY KEY (guild_id, user_id))');
+    this.run('CREATE TABLE IF NOT EXISTS unfurls (url TEXT PRIMARY KEY, data TEXT, at INTEGER)');
+    this.run('CREATE TABLE IF NOT EXISTS watch (channel_id INTEGER PRIMARY KEY, data TEXT NOT NULL)');
   }
 
   // ---------- data shaping ----------
@@ -101,6 +116,11 @@ export class Hub extends DurableObject {
       members: this.all('SELECT user_id FROM members WHERE guild_id=? ORDER BY joined_at', g.id).map((m) => m.user_id),
       emojis: this.all('SELECT id, name, url, created_by AS createdBy FROM emojis WHERE guild_id=? ORDER BY name', g.id),
       sounds: this.all('SELECT id, name, url, emoji, created_by AS createdBy FROM sounds WHERE guild_id=? ORDER BY id', g.id),
+      stickers: this.all('SELECT id, name, url, created_by AS createdBy FROM stickers WHERE guild_id=? ORDER BY id', g.id),
+      roles: this.all('SELECT id, name, color, perms, position FROM roles WHERE guild_id=? ORDER BY position DESC, id', g.id),
+      memberRoles: this.all('SELECT user_id, role_id FROM member_roles WHERE guild_id=?', g.id).reduce((o, r) => ((o[r.user_id] ||= []).push(r.role_id), o), {}),
+      timeouts: Object.fromEntries(this.all('SELECT user_id, timeout_until FROM members WHERE guild_id=? AND timeout_until>?', g.id, now()).map((r) => [r.user_id, r.timeout_until])),
+      everyonePerms: g.everyone_perms ?? DEFAULT_EVERYONE,
     };
   }
   dmOut(c) {
@@ -115,6 +135,9 @@ export class Hub extends DurableObject {
     const replyIds = rows.map((r) => r.reply_to).filter(Boolean);
     const replies = replyIds.length ? this.all(`SELECT id, author_id, content, attachments FROM messages WHERE id IN (${replyIds.map(() => '?').join(',')})`, ...replyIds) : [];
     const rmap = Object.fromEntries(replies.map((r) => [r.id, { id: r.id, authorId: r.author_id, content: r.content.slice(0, 200), hasAttachment: JSON.parse(r.attachments || '[]').length > 0 }]));
+    const pollIds = rows.filter((r) => r.poll).map((r) => r.id);
+    const votes = pollIds.length ? this.all(`SELECT message_id, user_id, opt FROM poll_votes WHERE message_id IN (${pollIds.map(() => '?').join(',')})`, ...pollIds) : [];
+    const pj = (x) => { try { return x ? JSON.parse(x) : null; } catch { return null; } };
     return rows.map((r) => {
       const reactions = {};
       for (const x of reacts) if (x.message_id === r.id) (reactions[x.emoji] ||= []).push(x.user_id);
@@ -122,6 +145,9 @@ export class Hub extends DurableObject {
         id: r.id, channelId: r.channel_id, authorId: r.author_id, content: r.content,
         replyTo: r.reply_to ? rmap[r.reply_to] || { id: r.reply_to, deleted: true } : null,
         attachments: JSON.parse(r.attachments || '[]'), reactions, editedAt: r.edited_at, createdAt: r.created_at,
+        pinned: r.pinned_at ? { at: r.pinned_at, by: r.pinned_by } : null,
+        sticker: pj(r.sticker),
+        poll: r.poll ? (() => { const pl = pj(r.poll); if (!pl) return null; const v = {}; for (const x of votes) if (x.message_id === r.id) (v[x.opt] ||= []).push(x.user_id); return { ...pl, votes: v, closed: !!(pl.ends && pl.ends < now()) }; })() : null,
       };
     });
   }
@@ -165,6 +191,7 @@ export class Hub extends DurableObject {
     const a = ws.deserializeAttachment() || {};
     if (!a.voice) return;
     const v = a.voice; a.voice = null; ws.serializeAttachment(a);
+    if (!this.socks().some((s) => s.ws !== ws && s.a.voice?.channelId === v.channelId)) this.run('DELETE FROM watch WHERE channel_id=?', v.channelId);
     for (const s of this.socks()) if (s.ws !== ws && s.a.voice?.channelId === v.channelId) this.send(s.ws, 'voice:peer-left', { socketId: a.sid });
     if (v.guildId) this.pushVoice(v.guildId); else this.callUpdate(v.channelId);
   }
@@ -186,6 +213,7 @@ export class Hub extends DurableObject {
       if (p === '/api/_mail' && this.env.MAIL_DEBUG === '1') return json(this.lastMail || null);
       if (p === '/api/upload' && req.method === 'POST') return this.upload(req);
       if (p === '/api/gifs/search') return this.gifSearch(req, url);
+      if (p === '/api/unfurl') { if (!this.authed(req)) return json({ error: 'Not signed in' }, 401); return json(await this.unfurl(url.searchParams.get('url') || '')); }
       if (p === '/api/ice') {
         if (!this.userFromToken((req.headers.get('Authorization') || '').replace(/^Bearer /, ''))) return json({ error: 'Not signed in' }, 401);
         return json({ iceServers: await this.freshIce() });
@@ -299,6 +327,43 @@ export class Hub extends DurableObject {
     return { token, user: this.pub(u) };
   }
   account(uid) { const u = this.userById(uid); return { email: u.email_verified ? u.email : null, emailReady: this.mailReady() }; }
+  // ---------- link previews ----------
+  async unfurl(raw) {
+    let u; try { u = new URL(raw); } catch { return { error: 'bad url' }; }
+    if (!/^https?:$/.test(u.protocol) || /^(localhost|\d+\.\d+\.\d+\.\d+|\[.*\])$/i.test(u.hostname) || !u.hostname.includes('.') || /\.(local|internal|lan)$/i.test(u.hostname)) return { error: 'not allowed' };
+    const key = u.href.slice(0, 600);
+    const hit = this.one('SELECT data, at FROM unfurls WHERE url=?', key);
+    if (hit && hit.at > now() - 12 * 3600000) return JSON.parse(hit.data);
+    let out = { url: key };
+    try { out = { url: key, ...(await this.unfurlFetch(u)) }; } catch (e) { out = { url: key, error: 'fetch failed' }; }
+    this.run('INSERT OR REPLACE INTO unfurls(url,data,at) VALUES(?,?,?)', key, JSON.stringify(out), now());
+    if (Math.random() < 0.02) this.run('DELETE FROM unfurls WHERE at<?', now() - 3 * 86400000);
+    return out;
+  }
+  async unfurlFetch(u) {
+    const h = u.hostname.replace(/^(www|m|mobile)\./, '');
+    const getJson = async (x) => { const r = await fetch(x, { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; HuddleBot/1.0; +https://huddle.app)' }, signal: AbortSignal.timeout(6000) }); if (!r.ok) throw new Error(r.status); return r.json(); };
+    const yt = /(?:youtube\.com\/(?:watch\?(?:.*&)?v=|shorts\/|live\/|embed\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/.exec(u.href);
+    if (yt) { const j = await getJson('https://www.youtube.com/oembed?format=json&url=' + encodeURIComponent('https://www.youtube.com/watch?v=' + yt[1])); return { type: 'youtube', id: yt[1], site: 'YouTube', title: j.title, author: j.author_name, image: `https://i.ytimg.com/vi/${yt[1]}/hqdefault.jpg`, color: '#ff0033' }; }
+    if (h.endsWith('tiktok.com')) { const j = await getJson('https://www.tiktok.com/oembed?url=' + encodeURIComponent(u.href)); return { type: 'tiktok', site: 'TikTok', title: j.title, author: j.author_name, image: j.thumbnail_url, color: '#25f4ee' }; }
+    const tw = /^(?:twitter\.com|x\.com|fxtwitter\.com|vxtwitter\.com)$/.test(h) && /\/([^/]+)\/status\/(\d+)/.exec(u.pathname);
+    if (tw) { const j = await getJson(`https://api.fxtwitter.com/${tw[1]}/status/${tw[2]}`); const t = j.tweet || {}; const m = t.media?.photos?.[0]?.url || t.media?.videos?.[0]?.thumbnail_url || t.media?.mosaic?.formats?.jpeg; return { type: 'tweet', site: 'X', title: `${t.author?.name || ''} (@${t.author?.screen_name || tw[1]})`, desc: (t.text || '').slice(0, 400), image: m || t.author?.avatar_url, big: !!m, color: '#1d9bf0' }; }
+    const r = await fetch(u.href, { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; HuddleBot/1.0; Discordbot/2.0)', Accept: 'text/html' }, redirect: 'follow', signal: AbortSignal.timeout(6000) });
+    const ct = r.headers.get('content-type') || '';
+    if (ct.startsWith('image/')) return { type: 'image', image: u.href };
+    if (!ct.includes('html')) return { error: 'not html' };
+    const reader = r.body.getReader(); let html = '', n = 0; const dec = new TextDecoder();
+    while (n < 400000) { const { done, value } = await reader.read(); if (done) break; n += value.length; html += dec.decode(value, { stream: true }); if (/<\/head>/i.test(html)) break; }
+    try { reader.cancel(); } catch {}
+    const meta = (k) => { const m = new RegExp(`<meta[^>]+(?:property|name)=["']${k}["'][^>]*>`, 'i').exec(html); if (!m) return null; const c = /content=["']([^"']*)["']/i.exec(m[0]); return c ? c[1] : null; };
+    const ent = (x) => x && x.replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#0?39;|&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&#(\d+);/g, (_, c) => String.fromCharCode(c)).trim();
+    let img = meta('og:image') || meta('twitter:image') || meta('twitter:image:src');
+    if (img) { try { img = new URL(ent(img), r.url || u.href).href; } catch { img = null; } }
+    const title = ent(meta('og:title') || meta('twitter:title') || (/<title[^>]*>([^<]{1,300})/i.exec(html) || [])[1]);
+    if (!title && !img) return { error: 'no preview' };
+    return { type: 'link', site: ent(meta('og:site_name')) || h, title: title?.slice(0, 200), desc: ent(meta('og:description') || meta('description') || meta('twitter:description'))?.slice(0, 350), image: img && /^https:/.test(img) ? img : null,
+      big: meta('twitter:card') === 'summary_large_image', color: /^#[0-9a-f]{3,6}$/i.test(meta('theme-color') || '') ? meta('theme-color') : null };
+  }
   async upload(req) {
     const u = this.userFromToken((req.headers.get('Authorization') || '').replace(/^Bearer /, ''));
     if (!u) return json({ error: 'Not signed in' }, 401);
@@ -455,9 +520,21 @@ export class Hub extends DurableObject {
         const content = clean(d.content, 4000).trim();
         const atts = (Array.isArray(d.attachments) ? d.attachments : []).slice(0, 10).map((x) => ({ url: clean(x.url, 600), name: clean(x.name, 120), mime: clean(x.mime, 100), size: Number(x.size) || 0 }))
           .filter((x) => x.url.startsWith('/f/') || x.url.startsWith('https://'));
-        if (!content && !atts.length) fail('Empty message');
+        if (!content && !atts.length && !d.stickerId && !d.poll) fail('Empty message');
         const replyTo = Number(d.replyTo) || null;
-        const row = this.one('INSERT INTO messages(channel_id, author_id, content, reply_to, attachments, created_at) VALUES(?,?,?,?,?,?) RETURNING *', c.id, me, content, replyTo, JSON.stringify(atts), now());
+        this.checkTimeout(me, c.guild_id);
+        let sticker = null, poll = null;
+        if (d.stickerId) {
+          const st = this.one('SELECT s.* FROM stickers s JOIN members m ON m.guild_id=s.guild_id AND m.user_id=? WHERE s.id=?', me, Number(d.stickerId));
+          if (!st) fail('Sticker not found'); sticker = JSON.stringify({ id: st.id, name: st.name, url: st.url });
+        }
+        if (d.poll) {
+          const q = clean(d.poll.q, 300).trim(); const opts = (Array.isArray(d.poll.options) ? d.poll.options : []).map((o) => clean(o, 80).trim()).filter(Boolean).slice(0, 10);
+          if (!q) fail('Ask a question'); if (opts.length < 2) fail('Add at least 2 answers');
+          const hrs = Math.max(0, Math.min(24 * 14, Number(d.poll.hours) || 0));
+          poll = JSON.stringify({ q, opts, multi: !!d.poll.multi, ends: hrs ? now() + hrs * 3600000 : null });
+        }
+        const row = this.one('INSERT INTO messages(channel_id, author_id, content, reply_to, attachments, created_at, sticker, poll) VALUES(?,?,?,?,?,?,?,?) RETURNING *', c.id, me, content, replyTo, JSON.stringify(atts), now(), sticker, poll);
         const out = this.messagesOut([row])[0];
         if (!c.guild_id) { const dm = this.dmOut(c); this.toChannel(c, 'dm:update', dm); }
         this.toChannel(c, 'message', out);
@@ -468,7 +545,7 @@ export class Hub extends DurableObject {
         const m = this.one('SELECT * FROM messages WHERE id=?', d.messageId);
         if (!m || m.author_id !== me || m.content.startsWith('\u0001')) fail('You can only edit your own messages');
         const content = clean(d.content, 4000).trim();
-        if (!content && JSON.parse(m.attachments).length === 0) fail('Empty message');
+        if (!content && JSON.parse(m.attachments).length === 0 && !m.sticker && !m.poll) fail('Empty message');
         this.run('UPDATE messages SET content=?, edited_at=? WHERE id=?', content, now(), m.id);
         this.toChannel(this.one('SELECT * FROM channels WHERE id=?', m.channel_id), 'message:update', this.msgOut(m.id));
         return;
@@ -476,10 +553,9 @@ export class Hub extends DurableObject {
       case 'delete': {
         const m = this.one('SELECT m.*, c.guild_id FROM messages m JOIN channels c ON c.id=m.channel_id WHERE m.id=?', d.messageId);
         if (!m) return;
-        const g = m.guild_id ? this.one('SELECT owner_id FROM guilds WHERE id=?', m.guild_id) : null;
-        if (m.author_id !== me && g?.owner_id !== me) fail('Not allowed');
+        if (m.author_id !== me && !(m.guild_id && this.can(me, m.guild_id, P.MESSAGES))) fail('Not allowed');
         const c = this.one('SELECT * FROM channels WHERE id=?', m.channel_id);
-        this.run('DELETE FROM reactions WHERE message_id=?', m.id);
+        this.run('DELETE FROM reactions WHERE message_id=?', m.id); this.run('DELETE FROM poll_votes WHERE message_id=?', m.id);
         this.run('DELETE FROM messages WHERE id=?', m.id);
         this.toChannel(c, 'message:delete', { id: m.id, channelId: m.channel_id });
         return;
@@ -489,6 +565,7 @@ export class Hub extends DurableObject {
         const m = this.one('SELECT * FROM messages WHERE id=?', d.messageId);
         if (!m || !emoji) fail('No access');
         const c = this.channelAccess(me, m.channel_id); if (!c) fail('No access');
+        this.checkTimeout(me, c.guild_id);
         if (this.one('SELECT 1 AS x FROM reactions WHERE message_id=? AND user_id=? AND emoji=?', m.id, me, emoji)) this.run('DELETE FROM reactions WHERE message_id=? AND user_id=? AND emoji=?', m.id, me, emoji);
         else {
           this.run('INSERT INTO reactions VALUES(?,?,?)', m.id, me, emoji);
@@ -508,7 +585,7 @@ export class Hub extends DurableObject {
         const name = clean(d.name, 50).trim() || 'My server';
         const t = now();
         const g = this.one('INSERT INTO guilds(name, owner_id, invite_code, created_at) VALUES(?,?,?,?) RETURNING *', name, me, inviteCode(), t);
-        this.run('INSERT INTO members VALUES(?,?,?)', g.id, me, t);
+        this.run('INSERT INTO members(guild_id,user_id,joined_at) VALUES(?,?,?)', g.id, me, t);
         [['general', 'text'], ['memes', 'text'], ['Lounge', 'voice'], ['Gaming', 'voice']].forEach(([n, k], i) => this.run('INSERT INTO channels(guild_id,name,kind,position,created_at) VALUES(?,?,?,?,?)', g.id, n, k, i, t));
         return { guild: this.guildOut(g) };
       }
@@ -516,19 +593,20 @@ export class Hub extends DurableObject {
         const code = clean(d.code, 100).trim().replace(/^.*\//, '');
         const g = this.one('SELECT * FROM guilds WHERE invite_code=?', code);
         if (!g) fail('That invite code doesn\'t exist');
-        this.run('INSERT OR IGNORE INTO members VALUES(?,?,?)', g.id, me, now());
+        if (this.one('SELECT 1 AS x FROM bans WHERE guild_id=? AND user_id=?', g.id, me)) fail("You're banned from that server");
+        this.run('INSERT OR IGNORE INTO members(guild_id,user_id,joined_at) VALUES(?,?,?)', g.id, me, now());
         this.broadcastGuild(g.id);
         this.broadcastUser(me);
         for (const uid of this.guildUsers(g.id)) { const o = this.userById(uid); this.toUsers([me], 'user:update', { ...this.pub(o), online: this.online(uid) }); }
         return { guild: this.guildOut(g) };
       }
       case 'guild:update': {
-        const g = this.ownGuild(me, d.guildId);
+        this.need(me, d.guildId, P.SERVER); const g = this.one('SELECT * FROM guilds WHERE id=?', d.guildId);
         if (d.name !== undefined) this.run('UPDATE guilds SET name=? WHERE id=?', clean(d.name, 50).trim() || 'Server', g.id);
         if (d.icon !== undefined) this.run('UPDATE guilds SET icon=? WHERE id=?', d.icon ? clean(d.icon, 300) : null, g.id);
         this.broadcastGuild(g.id); return;
       }
-      case 'guild:newInvite': { const g = this.ownGuild(me, d.guildId); this.run('UPDATE guilds SET invite_code=? WHERE id=?', inviteCode(), g.id); this.broadcastGuild(g.id); return; }
+      case 'guild:newInvite': { this.need(me, d.guildId, P.SERVER); const g = this.one('SELECT * FROM guilds WHERE id=?', d.guildId); this.run('UPDATE guilds SET invite_code=? WHERE id=?', inviteCode(), g.id); this.broadcastGuild(g.id); return; }
       case 'guild:leave': {
         const g = this.one('SELECT * FROM guilds WHERE id=?', d.guildId); if (!g) return;
         if (g.owner_id === me) {
@@ -536,16 +614,17 @@ export class Hub extends DurableObject {
           for (const c of this.all('SELECT id FROM channels WHERE guild_id=?', g.id)) this.deleteChannelData(c.id);
           this.run('DELETE FROM members WHERE guild_id=?', g.id);
           this.run('DELETE FROM emojis WHERE guild_id=?', g.id); this.run('DELETE FROM sounds WHERE guild_id=?', g.id);
+          for (const t of ['stickers', 'roles', 'member_roles', 'bans']) this.run(`DELETE FROM ${t} WHERE guild_id=?`, g.id);
           this.run('DELETE FROM guilds WHERE id=?', g.id);
         } else {
-          this.run('DELETE FROM members WHERE guild_id=? AND user_id=?', g.id, me);
+          this.run('DELETE FROM members WHERE guild_id=? AND user_id=?', g.id, me); this.run('DELETE FROM member_roles WHERE guild_id=? AND user_id=?', g.id, me);
           this.toUsers([me], 'guild:remove', { guildId: g.id });
           this.broadcastGuild(g.id);
         }
         return;
       }
       case 'channel:create': {
-        this.memberOf(me, d.guildId);
+        this.need(me, d.guildId, P.CHANNELS);
         const kind = d.kind === 'voice' ? 'voice' : 'text';
         let name = clean(d.name, 40).trim();
         if (kind === 'text') name = name.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9\-_]/g, '');
@@ -557,7 +636,7 @@ export class Hub extends DurableObject {
       case 'channel:update': {
         const c = this.one('SELECT * FROM channels WHERE id=?', d.channelId);
         if (!c?.guild_id) fail('Not found');
-        this.memberOf(me, c.guild_id);
+        this.need(me, c.guild_id, P.CHANNELS);
         if (d.name !== undefined) { let n = clean(d.name, 40).trim(); if (c.kind === 'text') n = n.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9\-_]/g, ''); if (n) this.run('UPDATE channels SET name=? WHERE id=?', n, c.id); }
         if (d.topic !== undefined) this.run('UPDATE channels SET topic=? WHERE id=?', clean(d.topic, 200), c.id);
         this.broadcastGuild(c.guild_id); return;
@@ -565,7 +644,7 @@ export class Hub extends DurableObject {
       case 'channel:delete': {
         const c = this.one('SELECT * FROM channels WHERE id=?', d.channelId);
         if (!c?.guild_id) fail('Not found');
-        this.ownGuild(me, c.guild_id);
+        this.need(me, c.guild_id, P.SERVER);
         this.deleteChannelData(c.id);
         this.broadcastGuild(c.guild_id); return;
       }
@@ -647,6 +726,7 @@ export class Hub extends DurableObject {
       case 'voice:join': {
         const c = this.channelAccess(me, d.channelId);
         if (!c || !['voice', 'dm', 'group'].includes(c.kind)) fail('Can\'t join that');
+        this.checkTimeout(me, c.guild_id);
         this.leaveVoice(ws);
         const peers = this.socks().filter((s) => s.ws !== ws && s.a.voice?.channelId === c.id).map((s) => ({ socketId: s.a.sid, userId: s.a.uid }));
         const cur = ws.deserializeAttachment();
@@ -659,7 +739,7 @@ export class Hub extends DurableObject {
           this.toUsers(others, 'call:ring', { channelId: c.id, from: me });
           this.callUpdate(c.id);
         }
-        return { peers };
+        return { peers, watch: this.watchOut(c.id) };
       }
       case 'voice:leave': { this.leaveVoice(ws); return; }
       case 'voice:state': {
@@ -743,7 +823,7 @@ export class Hub extends DurableObject {
 
       // custom emoji
       case 'emoji:add': {
-        this.memberOf(me, d.guildId);
+        this.need(me, d.guildId, P.EXPRESSIONS);
         const name = clean(d.name, 32).trim().toLowerCase().replace(/[^a-z0-9_]/g, '_').replace(/^_+|_+$/g, '');
         const url = clean(d.url, 300);
         if (name.length < 2) fail('Emoji name needs at least 2 letters');
@@ -755,13 +835,12 @@ export class Hub extends DurableObject {
       }
       case 'emoji:remove': {
         const e = this.one('SELECT * FROM emojis WHERE id=?', d.id); if (!e) return;
-        const g = this.one('SELECT owner_id FROM guilds WHERE id=?', e.guild_id);
-        if (e.created_by !== me && g?.owner_id !== me) fail('Only the uploader or server owner can remove that');
+        if (e.created_by !== me && !this.can(me, e.guild_id, P.SERVER)) fail('Only the uploader or a server manager can remove that');
         this.run('DELETE FROM emojis WHERE id=?', e.id); this.broadcastGuild(e.guild_id); return;
       }
       // soundboard
       case 'sound:add': {
-        this.memberOf(me, d.guildId);
+        this.need(me, d.guildId, P.EXPRESSIONS);
         const url = clean(d.url, 300); if (!url.startsWith('/f/')) fail('Upload a sound first');
         if (this.one('SELECT count(*) AS n FROM sounds WHERE guild_id=?', d.guildId).n >= 48) fail('Soundboard is full (48 sounds)');
         this.run('INSERT INTO sounds(guild_id,name,url,emoji,created_by,created_at) VALUES(?,?,?,?,?,?)', d.guildId, clean(d.name, 30).trim() || 'sound', url, clean(d.emoji, 16) || '🔊', me, now());
@@ -769,16 +848,171 @@ export class Hub extends DurableObject {
       }
       case 'sound:remove': {
         const x = this.one('SELECT * FROM sounds WHERE id=?', d.id); if (!x) return;
-        const g = this.one('SELECT owner_id FROM guilds WHERE id=?', x.guild_id);
-        if (x.created_by !== me && g?.owner_id !== me) fail('Only the uploader or server owner can remove that');
+        if (x.created_by !== me && !this.can(me, x.guild_id, P.SERVER)) fail('Only the uploader or a server manager can remove that');
         this.run('DELETE FROM sounds WHERE id=?', x.id); this.broadcastGuild(x.guild_id); return;
       }
       case 'sound:play': {
         const cur = ws.deserializeAttachment(); if (!cur.voice) fail('Join voice first');
         const x = this.one('SELECT * FROM sounds WHERE id=?', d.id); if (!x) fail('Sound not found');
-        this.memberOf(me, x.guild_id);
+        this.memberOf(me, x.guild_id); this.checkTimeout(me, x.guild_id);
         for (const s of this.socks()) if (s.a.voice?.channelId === cur.voice.channelId) this.send(s.ws, 'sound:play', { url: x.url, name: x.name, emoji: x.emoji, by: me });
         return;
+      }
+      // pins
+      case 'pin': {
+        const m = this.one('SELECT * FROM messages WHERE id=?', d.messageId); if (!m || m.content.startsWith('\u0001')) fail('Not found');
+        const c = this.channelAccess(me, m.channel_id); if (!c) fail('No access');
+        if (c.guild_id && !this.can(me, c.guild_id, P.PIN)) fail("You don't have permission to pin here");
+        if (d.on && !m.pinned_at && this.one('SELECT count(*) AS n FROM messages WHERE channel_id=? AND pinned_at IS NOT NULL', c.id).n >= 100) fail('This channel has the max of 100 pins');
+        this.run('UPDATE messages SET pinned_at=?, pinned_by=? WHERE id=?', d.on ? now() : null, d.on ? me : null, m.id);
+        this.toChannel(c, 'message:update', this.msgOut(m.id));
+        if (d.on && !m.pinned_at) this.systemMsg(c, me, 'pinned a message.');
+        return;
+      }
+      case 'pins': {
+        const c = this.channelAccess(me, d.channelId); if (!c) fail('No access');
+        return { messages: this.messagesOut(this.all('SELECT * FROM messages WHERE channel_id=? AND pinned_at IS NOT NULL ORDER BY pinned_at DESC LIMIT 100', c.id)) };
+      }
+      // search
+      case 'search': {
+        let chans = [];
+        if (d.channelId) { const c = this.channelAccess(me, d.channelId); if (!c) fail('No access'); chans = [c.id]; }
+        else if (d.guildId) { this.memberOf(me, d.guildId); chans = this.all("SELECT id FROM channels WHERE guild_id=? AND kind='text'", d.guildId).map((r) => r.id); }
+        else chans = this.all('SELECT channel_id AS id FROM dm_members WHERE user_id=?', me).map((r) => r.id);
+        if (!chans.length) return { messages: [], total: 0 };
+        const where = [`channel_id IN (${chans.map(() => '?').join(',')})`, "substr(content,1,1) <> char(1)"]; const args = [...chans];
+        const q = clean(d.q, 200).trim();
+        if (q) for (const w of q.split(/\s+/).slice(0, 8)) { where.push("content LIKE ? ESCAPE '\\'"); args.push('%' + likeEsc(w) + '%'); }
+        if (d.from) { where.push('author_id=?'); args.push(Number(d.from)); }
+        const has = { image: `attachments LIKE '%"mime":"image/%'`, video: `attachments LIKE '%"mime":"video/%'`, file: "attachments <> '[]'", link: "content LIKE '%http%'",
+          gif: "(attachments LIKE '%image/gif%' OR content LIKE '%klipy.com%' OR content LIKE '%giphy.com%')", poll: 'poll IS NOT NULL', sticker: 'sticker IS NOT NULL', pinned: 'pinned_at IS NOT NULL' };
+        for (const h of (Array.isArray(d.has) ? d.has : []).slice(0, 4)) if (has[h]) where.push(has[h]);
+        if (!q && !d.from && !(d.has || []).length) fail('Type something to search');
+        const W = where.join(' AND ');
+        const total = this.one(`SELECT count(*) AS n FROM messages WHERE ${W}`, ...args).n;
+        const rows = this.all(`SELECT * FROM messages WHERE ${W} ORDER BY id DESC LIMIT 25 OFFSET ?`, ...args, Math.max(0, Number(d.offset) || 0));
+        return { messages: this.messagesOut(rows), total };
+      }
+      case 'around': {
+        const m = this.one('SELECT * FROM messages WHERE id=?', d.messageId); if (!m) fail('That message was deleted');
+        if (!this.channelAccess(me, m.channel_id)) fail('No access');
+        const before = this.all('SELECT * FROM messages WHERE channel_id=? AND id<=? ORDER BY id DESC LIMIT 40', m.channel_id, m.id).reverse();
+        const after = this.all('SELECT * FROM messages WHERE channel_id=? AND id>? ORDER BY id LIMIT 40', m.channel_id, m.id);
+        return { channelId: m.channel_id, messages: this.messagesOut([...before, ...after]), hasMore: before.length === 40, hasNewer: after.length === 40 };
+      }
+      // polls
+      case 'poll:vote': {
+        const m = this.one('SELECT * FROM messages WHERE id=?', d.messageId); if (!m?.poll) fail('Poll not found');
+        const c = this.channelAccess(me, m.channel_id); if (!c) fail('No access');
+        this.checkTimeout(me, c.guild_id);
+        const pl = JSON.parse(m.poll); const opt = Number(d.opt);
+        if (pl.ends && pl.ends < now()) fail('This poll has ended');
+        if (!(opt >= 0 && opt < pl.opts.length)) fail('Pick an answer');
+        if (this.one('SELECT 1 AS x FROM poll_votes WHERE message_id=? AND user_id=? AND opt=?', m.id, me, opt)) this.run('DELETE FROM poll_votes WHERE message_id=? AND user_id=? AND opt=?', m.id, me, opt);
+        else { if (!pl.multi) this.run('DELETE FROM poll_votes WHERE message_id=? AND user_id=?', m.id, me); this.run('INSERT INTO poll_votes VALUES(?,?,?)', m.id, me, opt); }
+        this.toChannel(c, 'message:update', this.msgOut(m.id));
+        return;
+      }
+      case 'poll:end': {
+        const m = this.one('SELECT m.*, c.guild_id FROM messages m JOIN channels c ON c.id=m.channel_id WHERE m.id=?', d.messageId); if (!m?.poll) fail('Poll not found');
+        if (m.author_id !== me && !(m.guild_id && this.can(me, m.guild_id, P.MESSAGES))) fail('Only whoever made the poll can end it');
+        const pl = JSON.parse(m.poll); pl.ends = now() - 1;
+        this.run('UPDATE messages SET poll=? WHERE id=?', JSON.stringify(pl), m.id);
+        this.toChannel(this.one('SELECT * FROM channels WHERE id=?', m.channel_id), 'message:update', this.msgOut(m.id));
+        return;
+      }
+      // stickers
+      case 'sticker:add': {
+        this.need(me, d.guildId, P.EXPRESSIONS);
+        const url = clean(d.url, 300); if (!url.startsWith('/f/')) fail('Upload an image first');
+        if (this.one('SELECT count(*) AS n FROM stickers WHERE guild_id=?', d.guildId).n >= 60) fail('This server has the max of 60 stickers');
+        this.run('INSERT INTO stickers(guild_id,name,url,created_by,created_at) VALUES(?,?,?,?,?)', d.guildId, clean(d.name, 30).trim() || 'sticker', url, me, now());
+        this.broadcastGuild(d.guildId); return;
+      }
+      case 'sticker:remove': {
+        const x = this.one('SELECT * FROM stickers WHERE id=?', d.id); if (!x) return;
+        if (x.created_by !== me && !this.can(me, x.guild_id, P.SERVER)) fail('Only the uploader or a server manager can remove that');
+        this.run('DELETE FROM stickers WHERE id=?', x.id); this.broadcastGuild(x.guild_id); return;
+      }
+      // watch together (synced YouTube in a call)
+      case 'watch:set': case 'watch:ctl': case 'watch:stop': {
+        const cur = ws.deserializeAttachment(); if (!cur.voice) fail('Join a call first');
+        const ch = cur.voice.channelId;
+        if (ev === 'watch:stop') this.run('DELETE FROM watch WHERE channel_id=?', ch);
+        else if (ev === 'watch:set') {
+          const vid = clean(d.videoId, 20); if (!/^[A-Za-z0-9_-]{11}$/.test(vid)) fail("That doesn't look like a YouTube video");
+          this.run('INSERT OR REPLACE INTO watch(channel_id, data) VALUES(?,?)', ch, JSON.stringify({ videoId: vid, title: clean(d.title, 200), playing: true, pos: Math.max(0, Number(d.start) || 0), at: now(), by: me }));
+        } else {
+          const w = this.watchOut(ch); if (!w) fail('Nothing is playing');
+          const pos = 'pos' in d ? Math.max(0, Number(d.pos) || 0) : w.pos;
+          this.run('UPDATE watch SET data=? WHERE channel_id=?', JSON.stringify({ ...w, playing: 'playing' in d ? !!d.playing : w.playing, pos, at: now(), by: me, rate: undefined }), ch);
+        }
+        this.watchPush(ch); return;
+      }
+      // roles & moderation
+      case 'role:create': {
+        this.need(me, d.guildId, P.ROLES);
+        const pos = Math.min(this.rank(me, d.guildId) === 1e9 ? 999 : this.rank(me, d.guildId) - 1, (this.one('SELECT coalesce(max(position),0) AS p FROM roles WHERE guild_id=?', d.guildId).p) + 1);
+        if (pos < 1) fail('Your role is too low to make roles');
+        if (this.one('SELECT count(*) AS n FROM roles WHERE guild_id=?', d.guildId).n >= 30) fail('Max 30 roles');
+        const myP = this.perms(me, d.guildId);
+        this.run('INSERT INTO roles(guild_id,name,color,perms,position,created_at) VALUES(?,?,?,?,?,?)', d.guildId, clean(d.name, 30).trim() || 'new role', /^#[0-9a-f]{6}$/i.test(d.color || '') ? d.color : '#99aab5', (Number(d.perms) || 0) & myP & ALL_PERMS, Math.max(1, pos), now());
+        this.broadcastGuild(d.guildId); return;
+      }
+      case 'role:update': {
+        const r = this.one('SELECT * FROM roles WHERE id=?', d.roleId); if (!r) fail('Role not found');
+        this.need(me, r.guild_id, P.ROLES); if (this.rank(me, r.guild_id) <= r.position) fail('You can only edit roles below your own');
+        const myP = this.perms(me, r.guild_id);
+        if (d.name !== undefined) this.run('UPDATE roles SET name=? WHERE id=?', clean(d.name, 30).trim() || r.name, r.id);
+        if (d.color !== undefined && /^#[0-9a-f]{6}$/i.test(d.color)) this.run('UPDATE roles SET color=? WHERE id=?', d.color, r.id);
+        if (d.perms !== undefined) this.run('UPDATE roles SET perms=? WHERE id=?', ((Number(d.perms) || 0) & myP) | (r.perms & ~myP), r.id);
+        this.broadcastGuild(r.guild_id); return;
+      }
+      case 'role:delete': {
+        const r = this.one('SELECT * FROM roles WHERE id=?', d.roleId); if (!r) return;
+        this.need(me, r.guild_id, P.ROLES); if (this.rank(me, r.guild_id) <= r.position) fail('You can only delete roles below your own');
+        this.run('DELETE FROM member_roles WHERE role_id=?', r.id); this.run('DELETE FROM roles WHERE id=?', r.id);
+        this.broadcastGuild(r.guild_id); return;
+      }
+      case 'role:assign': {
+        const r = this.one('SELECT * FROM roles WHERE id=?', d.roleId); if (!r) fail('Role not found');
+        this.need(me, r.guild_id, P.ROLES); this.memberOf(Number(d.userId), r.guild_id);
+        if (this.rank(me, r.guild_id) <= r.position) fail('You can only give out roles below your own');
+        if (d.on) this.run('INSERT OR IGNORE INTO member_roles VALUES(?,?,?)', r.guild_id, Number(d.userId), r.id);
+        else this.run('DELETE FROM member_roles WHERE guild_id=? AND user_id=? AND role_id=?', r.guild_id, Number(d.userId), r.id);
+        this.broadcastGuild(r.guild_id); return;
+      }
+      case 'guild:everyone': {
+        this.need(me, d.guildId, P.ROLES);
+        const myP = this.perms(me, d.guildId); const g = this.one('SELECT everyone_perms FROM guilds WHERE id=?', d.guildId);
+        const cur = g.everyone_perms ?? DEFAULT_EVERYONE;
+        this.run('UPDATE guilds SET everyone_perms=? WHERE id=?', ((Number(d.perms) || 0) & myP & ~P.ADMIN) | (cur & ~myP), d.guildId);
+        this.broadcastGuild(d.guildId); return;
+      }
+      case 'member:kick': case 'member:ban': {
+        const gid = Number(d.guildId), uid = Number(d.userId);
+        this.need(me, gid, ev === 'member:ban' ? P.BAN : P.KICK); this.outranks(me, uid, gid);
+        const wasMember = this.one('SELECT 1 AS x FROM members WHERE guild_id=? AND user_id=?', gid, uid);
+        if (ev === 'member:ban') this.run('INSERT OR REPLACE INTO bans VALUES(?,?,?,?,?)', gid, uid, me, clean(d.reason, 200), now());
+        else if (!wasMember) fail('Not a member');
+        this.run('DELETE FROM members WHERE guild_id=? AND user_id=?', gid, uid); this.run('DELETE FROM member_roles WHERE guild_id=? AND user_id=?', gid, uid);
+        for (const s of this.socks()) if (s.a.uid === uid && s.a.voice?.guildId === gid) { this.leaveVoice(s.ws); this.send(s.ws, 'voice:kicked', {}); }
+        const gname = this.one('SELECT name FROM guilds WHERE id=?', gid)?.name;
+        if (wasMember) this.toUsers([uid], 'guild:remove', { guildId: gid, reason: `You were ${ev === 'member:ban' ? 'banned' : 'kicked'} from ${gname}` });
+        this.broadcastGuild(gid); this.pushVoice(gid); return;
+      }
+      case 'member:unban': { this.need(me, d.guildId, P.BAN); this.run('DELETE FROM bans WHERE guild_id=? AND user_id=?', d.guildId, Number(d.userId)); return; }
+      case 'bans:list': {
+        this.need(me, d.guildId, P.BAN);
+        return { bans: this.all('SELECT b.user_id AS userId, b.reason, b.at, u.username, u.display_name AS displayName, u.avatar FROM bans b JOIN users u ON u.id=b.user_id WHERE b.guild_id=? ORDER BY b.at DESC', d.guildId) };
+      }
+      case 'member:timeout': {
+        const gid = Number(d.guildId), uid = Number(d.userId);
+        this.need(me, gid, P.TIMEOUT); this.outranks(me, uid, gid); this.memberOf(uid, gid);
+        const mins = Math.max(0, Math.min(60 * 24 * 7, Number(d.minutes) || 0));
+        this.run('UPDATE members SET timeout_until=? WHERE guild_id=? AND user_id=?', mins ? now() + mins * 60000 : null, gid, uid);
+        if (mins) for (const s of this.socks()) if (s.a.uid === uid && s.a.voice?.guildId === gid) { this.leaveVoice(s.ws); this.send(s.ws, 'voice:kicked', { reason: 'timeout' }); }
+        this.broadcastGuild(gid); this.pushVoice(gid); return;
       }
       case 'effect': {
         const c = this.channelAccess(me, d.channelId); if (!c) return;
@@ -798,6 +1032,33 @@ export class Hub extends DurableObject {
     const row = this.one('INSERT INTO messages(channel_id, author_id, content, attachments, created_at) VALUES(?,?,?,?,?) RETURNING *', c.id, uid, '\u0001' + text, '[]', now());
     this.toChannel(c, 'message', this.messagesOut([row])[0]);
   }
+  perms(me, gid) {
+    const g = this.one('SELECT owner_id, everyone_perms FROM guilds WHERE id=?', gid); if (!g) return 0;
+    if (g.owner_id === me) return ALL_PERMS;
+    if (!this.one('SELECT 1 AS x FROM members WHERE guild_id=? AND user_id=?', gid, me)) return 0;
+    let p = g.everyone_perms ?? DEFAULT_EVERYONE;
+    for (const r of this.all('SELECT r.perms FROM member_roles mr JOIN roles r ON r.id=mr.role_id WHERE mr.guild_id=? AND mr.user_id=?', gid, me)) p |= r.perms;
+    return p & P.ADMIN ? ALL_PERMS : p;
+  }
+  can(me, gid, bit) { return !!(this.perms(me, gid) & bit); }
+  need(me, gid, bit) { this.memberOf(me, gid); if (!this.can(me, gid, bit)) fail("You don't have permission to do that"); }
+  // highest role position; owner beats everyone
+  rank(uid, gid) {
+    const g = this.one('SELECT owner_id FROM guilds WHERE id=?', gid); if (g?.owner_id === uid) return 1e9;
+    return this.one('SELECT coalesce(max(r.position),0) AS p FROM member_roles mr JOIN roles r ON r.id=mr.role_id WHERE mr.guild_id=? AND mr.user_id=?', gid, uid).p;
+  }
+  outranks(me, target, gid) { if (target === me) fail("You can't do that to yourself"); if (this.rank(me, gid) <= this.rank(target, gid)) fail('They have the same or a higher role than you'); }
+  checkTimeout(me, gid) {
+    if (!gid) return;
+    const m = this.one('SELECT timeout_until FROM members WHERE guild_id=? AND user_id=?', gid, me);
+    if (m?.timeout_until > now()) fail(`You're timed out in this server for ${Math.ceil((m.timeout_until - now()) / 60000)} more min`);
+  }
+  watchOut(chId) {
+    const w = this.one('SELECT data FROM watch WHERE channel_id=?', chId); if (!w) return null;
+    const x = JSON.parse(w.data);
+    return { ...x, pos: x.playing ? x.pos + (now() - x.at) / 1000 : x.pos };
+  }
+  watchPush(chId) { const st = this.watchOut(chId); for (const s of this.socks()) if (s.a.voice?.channelId === chId) this.send(s.ws, 'watch:state', { channelId: chId, state: st }); }
   ownGuild(me, gid) { const g = this.one('SELECT * FROM guilds WHERE id=?', gid); if (!g || g.owner_id !== me) fail('Only the server owner can do that'); return g; }
   memberOf(me, gid) { if (!this.one('SELECT 1 AS x FROM members WHERE guild_id=? AND user_id=?', gid, me)) fail('Not a member'); }
   deleteChannelData(chId) {

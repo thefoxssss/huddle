@@ -961,7 +961,7 @@ function start() {
 function bindSocket() {
   socket.on('message', (m) => {
     if (!S) return;
-    const list = S.msgs[m.channelId]?.list;
+    const list = S.msgs[m.channelId]?.hasNewer ? null : S.msgs[m.channelId]?.list;
     if (list && !list.some((x) => x.id === m.id)) { list.push(m); (S.freshIds ||= new Set()).add(m.id); setTimeout(() => S.freshIds?.delete(m.id), 900); }
     S.lastMessage[m.channelId] = Math.max(S.lastMessage[m.channelId] || 0, m.id);
     clearTyping(m.channelId, m.authorId);
@@ -997,12 +997,16 @@ function bindSocket() {
   });
   socket.on('guild:update', (g) => {
     if (!S) return;
+    const wasTO = !!timedOutLeft(S.guilds.get(g.id));
     S.guilds.set(g.id, g);
+    if (S.view.guildId === g.id && wasTO !== !!timedOutLeft(g) && chan(S.view.channelId)?.kind === 'text') { renderMain(); if (!wasTO) toast(`You've been timed out in ${g.name} for ${fmtLeft(timedOutLeft(g))}`, 5000); }
     if (S.view.guildId === g.id && S.view.channelId && !g.channels.some((c) => c.id === S.view.channelId)) S.view.channelId = firstText(g);
     renderRail(); renderSide(); if (S.view.guildId === g.id) { renderMainHead(); renderMembers(); if (!$('#msgs') && !$('.stage')) renderMain(); }
   });
-  socket.on('guild:remove', ({ guildId }) => {
-    if (!S) return;
+  socket.on('watch:state', ({ channelId, state }) => { if (V.channelId === channelId) setWatch(state); });
+  socket.on('voice:kicked', ({ reason } = {}) => { if (V.channelId) { leaveVoice(true); toast(reason === 'timeout' ? 'You were timed out, so you left the call' : 'You were removed from the call'); } });
+  socket.on('guild:remove', ({ guildId, reason }) => {
+    if (!S) return; if (reason) toast(reason, 6000);
     S.guilds.delete(guildId);
     if (V.guildId === guildId) leaveVoice();
     if (S.view.guildId === guildId) go({ home: true });
@@ -1182,17 +1186,21 @@ function renderMain() {
     }
     body += `<div id="msgs"></div><div class="typing" id="typing"></div>
       <div class="composer" id="composer"><div class="cBox"><div id="cReply"></div><div class="cAtts hidden" id="cAtts"></div>
-      <div class="cRow"><button class="iconBtn" data-a="attach" title="Upload files">${I.clip}</button>
+      <div class="cRow"><button class="iconBtn plusBtn" data-a="plusMenu" title="Upload, poll, voice message…">${I.plus}</button>
       <textarea id="cText" rows="1" placeholder="Message ${c.kind === 'dm' ? '@' + esc(dmOther(c).displayName) : c.kind === 'group' ? esc(chanTitle(c)) : '#' + esc(c.name)}" maxlength="4000"></textarea>
       <button class="iconBtn" data-a="gifMaker" title="GIF maker: add captions to a picture, GIF or video">🎬</button>
       <button class="iconBtn" data-a="gifPop" title="GIFs"><span class="gifBtn">GIF</span></button>
+      <button class="iconBtn" data-a="stickerPop" title="Stickers">${I.sticker}</button>
       <button class="iconBtn" data-a="emojiPop" title="Emoji">${I.smile}</button>
+      <button class="iconBtn micBtn" data-a="micRec" title="Record a voice message">${I.mic}</button>
       <button class="iconBtn" data-a="sendMsg" title="Send">${I.send}</button></div></div></div>`;
   }
   m.innerHTML = `<div class="mainHead" id="mainHead"></div><div class="mainBody">${body}</div>`;
   renderMainHead();
   if (c.kind !== 'voice') {
     const t = $('#cText'); t.value = S.drafts[c.id] || ''; autoGrow(t);
+    const tl = c.guildId ? timedOutLeft(S.guilds.get(c.guildId)) : 0;
+    if (tl) { t.disabled = true; t.value = ''; t.placeholder = `You're timed out here for ${fmtLeft(tl)}`; $('#composer').classList.add('timedOut'); const ch = c.id; clearTimeout(S.toTimer); S.toTimer = setTimeout(() => { if (S.view.channelId === ch) renderMain(); }, Math.min(tl + 500, 6e5)); }
     if (focused || matchMedia('(min-width:641px)').matches) t.focus();
     if (S.unreadMark == null) S.unreadMark = S.readState[c.id] || 0;
     if (!S.msgs[c.id]) loadHistory(c.id); else renderMsgs(true);
@@ -1209,14 +1217,17 @@ function renderMainHead() {
   if (c.kind === 'group') {
     h.innerHTML = `${tog}${groupAv(c)}<span class="t" data-a="groupRename" data-id="${c.id}" title="Rename group" style="cursor:pointer">${esc(chanTitle(c))}</span><span class="topic">${c.members.length} members</span>
       <button class="iconBtn" data-a="startCall" data-id="${c.id}" title="Voice call">${I.phone}</button><button class="iconBtn" data-a="startCall" data-video="1" data-id="${c.id}" title="Video call">${I.cam}</button>
+      <button class="iconBtn" data-a="openPins" title="Pinned messages">${I.pin}</button><button class="iconBtn" data-a="openSearch" title="Search">${I.search}</button>
       <button class="iconBtn" data-a="groupAdd" data-id="${c.id}" title="Add friends">${I.invite}</button><button class="iconBtn" data-a="groupSettings" data-id="${c.id}" title="Group settings">${I.gear}</button>
       <button class="iconBtn ${S.showMembers ? 'lit' : ''}" data-a="toggleMembers" title="Members">${I.users}</button>`;
   } else if (c.kind === 'dm') {
     const o = dmOther(c);
     h.innerHTML = `${tog}${av(o, { dot: true, click: true })}<span class="t">${nameHtml(o)}</span><span class="topic">${esc(o.status || '@' + o.username)}</span>
-      <button class="iconBtn" data-a="startCall" data-id="${c.id}" title="Voice call">${I.phone}</button><button class="iconBtn" data-a="startCall" data-video="1" data-id="${c.id}" title="Video call">${I.cam}</button>`;
+      <button class="iconBtn" data-a="startCall" data-id="${c.id}" title="Voice call">${I.phone}</button><button class="iconBtn" data-a="startCall" data-video="1" data-id="${c.id}" title="Video call">${I.cam}</button>
+      <button class="iconBtn" data-a="openPins" title="Pinned messages">${I.pin}</button><button class="iconBtn" data-a="openSearch" title="Search">${I.search}</button>`;
   } else {
     h.innerHTML = `${tog}<span class="t">${c.kind === 'voice' ? '🔊' : '#'} ${esc(c.name)}</span><span class="topic" data-a="editTopic" data-id="${c.id}" title="Click to set a topic">${esc(c.topic || (c.kind === 'text' ? 'Click to add a topic' : ''))}</span>
+      ${c.kind === 'text' ? `<button class="iconBtn" data-a="openPins" title="Pinned messages">${I.pin}</button><button class="iconBtn" data-a="openSearch" title="Search ${esc(S.guilds.get(c.guildId)?.name || '')}">${I.search}</button>` : ''}
       <button class="iconBtn ${S.showMembers ? 'lit' : ''}" data-a="toggleMembers" title="Members">${I.users}</button>`;
   }
 }
@@ -1241,8 +1252,15 @@ function renderMembers() {
   if (!show) return;
   const ms = g.members.map(user);
   const on = ms.filter((u) => u.online), off = ms.filter((u) => !u.online);
-  const row = (u) => `<button class="mem ${u.online ? '' : 'off'}" data-a="profile" data-uid="${u.id}">${av(u, { dot: true })}<div style="min-width:0"><div class="nm">${nameHtml(u)} ${u.id === g.ownerId ? '<span class="crown" title="Owner">👑</span>' : ''}</div>${u.status ? `<div class="ss">${esc(u.status)}</div>` : ''}</div></button>`;
-  $('#memIn').innerHTML = `<h4>Online — ${on.length}</h4>${on.map(row).join('')}${off.length ? `<h4>Offline — ${off.length}</h4>${off.map(row).join('')}` : ''}`;
+  const row = (u) => `<button class="mem ${u.online ? '' : 'off'}" data-a="profile" data-uid="${u.id}">${av(u, { dot: true })}<div style="min-width:0"><div class="nm">${nameHtml(u)} ${u.id === g.ownerId ? '<span class="crown" title="Owner">👑</span>' : ''}${timedOutLeft(g, u.id) ? '<span title="Timed out">⏳</span>' : ''}</div>${u.status ? `<div class="ss">${esc(u.status)}</div>` : ''}</div></button>`;
+  // online people grouped under their highest role (like Discord), then everyone else online, then offline
+  const groups = []; const placed = new Set();
+  for (const r of [...(g.roles || [])].sort((a, b) => b.position - a.position)) {
+    const list = on.filter((u) => !placed.has(u.id) && rolesOf(g, u.id)[0]?.id === r.id); if (!list.length) continue;
+    list.forEach((u) => placed.add(u.id)); groups.push(`<h4><span class="rdot" style="--rc:${esc(r.color || '#99aab5')}"></span>${esc(r.name)} — ${list.length}</h4>${list.map(row).join('')}`);
+  }
+  const rest = on.filter((u) => !placed.has(u.id));
+  $('#memIn').innerHTML = `${groups.join('')}${rest.length ? `<h4>Online — ${rest.length}</h4>${rest.map(row).join('')}` : ''}${off.length ? `<h4>Offline — ${off.length}</h4>${off.map(row).join('')}` : ''}`;
 }
 
 // ---------------- messages ----------------
@@ -1283,6 +1301,7 @@ function renderMsgs(toBottom = false, keepOffset = false) {
     h += msgHtml(m, first);
     prev = m;
   }
+  if (st.hasNewer) h += '<button class="loadMore present" data-a="jumpPresent">You’re looking at older messages · Jump to present ↓</button>';
   box.innerHTML = h;
   if (keepOffset) box.scrollTop = box.scrollHeight - fromBottom;
   else if (toBottom || wasBottom) box.scrollTop = box.scrollHeight;
@@ -1298,7 +1317,7 @@ function msgHtml(m, first) {
   const fresh = S.freshIds?.has(m.id) ? ' fresh' : '';
   if (m.content.startsWith('\u0001')) return `<div class="msg sys first${fresh}" id="m${m.id}"><div class="sysIc">${I.group}</div><div><b>${nameHtml(u)}</b> ${esc(m.content.slice(1))} <span class="tm">${stamp(m.createdAt)}</span></div></div>`;
   const c = chan(m.channelId);
-  const owner = c?.guildId && S.guilds.get(c.guildId)?.ownerId === S.me.id;
+  const owner = canModMsg(c);
   let content = '';
   if (S.editing === m.id) {
     content = `<div class="editBox"><textarea id="editText" rows="2">${esc(m.content)}</textarea><div class="hint">Enter to save · Esc to <button data-a="cancelEdit">cancel</button></div></div>`;
@@ -1309,19 +1328,23 @@ function msgHtml(m, first) {
   }
   const atts = [...m.attachments];
   if (m.content && gifLink(m.content) && S.editing !== m.id) atts.unshift({ url: m.content.trim(), name: 'gif', mime: 'image/gif' });
-  const attH = atts.length ? `<div class="atts">${atts.map(attHtml).join('')}</div>` : '';
+  const attH = (atts.length ? `<div class="atts">${atts.map(attHtml).join('')}</div>` : '')
+    + (m.sticker ? `<div class="stkMsg"><img src="${safeUrl(m.sticker.url)}" alt="${esc(m.sticker.name)}" title="${esc(m.sticker.name)}" loading="lazy"></div>` : '')
+    + (m.poll ? pollHtml(m) : '') + (S.editing === m.id ? '' : unfurlsHtml(m));
   const reacts = Object.entries(m.reactions || {});
   const reH = reacts.length ? `<div class="reacts">${reacts.map(([e, us]) => `<button class="react ${us.includes(S.me.id) ? 'mine' : ''}" data-a="react" data-id="${m.id}" data-e="${esc(e)}" title="${esc(us.map((x) => user(x).displayName).join(', '))} · Shift+click for a super reaction">${emojiHtml(e)}<b>${us.length}</b></button>`).join('')}<button class="react" data-a="reactPick" data-id="${m.id}" title="Add reaction">${I.smile.replace('<svg', '<svg width="16" height="16"')}</button></div>` : '';
   const replyH = m.replyTo ? `<div class="reply" data-a="jump" data-id="${m.replyTo.id}">${m.replyTo.deleted ? '<span><i>Original message was deleted</i></span>' : `<b>@${esc(user(m.replyTo.authorId).displayName)}</b><span>${esc(m.replyTo.content || (m.replyTo.hasAttachment ? '📎 Attachment' : ''))}</span>`}</div>` : '';
   const acts = `<div class="mActs">${['👍', '😂', '❤️', '💀'].map((e) => `<button data-a="react" data-id="${m.id}" data-e="${e}" title="React ${e}">${e}</button>`).join('')}
     <button data-a="reactPick" data-id="${m.id}" title="More reactions">${I.smile}</button><button data-a="reply" data-id="${m.id}" title="Reply">${I.reply}</button>
-    ${mine ? `<button data-a="edit" data-id="${m.id}" title="Edit">${I.edit}</button>` : ''}${mine || owner ? `<button data-a="delMsg" data-id="${m.id}" title="Delete">${I.trash}</button>` : ''}</div>`;
-  const head = first ? `${replyH}<div class="mh"><span class="n" data-a="profile" data-uid="${u.id}">${nameHtml(u)}</span><span class="tm">${stamp(m.createdAt)}</span></div>` : '';
+    ${canPinIn(c) ? `<button data-a="pinMsg" data-id="${m.id}" title="${m.pinned ? 'Unpin' : 'Pin'}" class="${m.pinned ? 'lit' : ''}">${I.pin}</button>` : ''}${mine && !m.poll && !m.sticker ? `<button data-a="edit" data-id="${m.id}" title="Edit">${I.edit}</button>` : ''}${mine || owner ? `<button data-a="delMsg" data-id="${m.id}" title="Delete">${I.trash}</button>` : ''}</div>`;
+  const head = first ? `${replyH}<div class="mh"><span class="n" data-a="profile" data-uid="${u.id}">${nameHtml(u)}</span><span class="tm">${stamp(m.createdAt)}</span>${m.pinned ? `<span class="pinTag" title="Pinned">${I.pin}</span>` : ''}</div>` : '';
   return `<div class="msg ${first ? 'first' : ''} ${mentionsMe(m) ? 'mention' : ''}${fresh}" id="m${m.id}">${first ? av(u, { click: true }) : `<div class="gut">${timeOf(m.createdAt)}</div>`}<div>${head}${content}${attH}${reH}</div>${acts}</div>`;
 }
 function attHtml(a) {
   const url = safeUrl(a.url); if (!url) return '';
   const mime = a.mime || '';
+  if (/^voice-message_/.test(a.name || '') && (mime.startsWith('audio/') || mime.startsWith('video/webm'))) return voiceHtml(a, url);
+  if (/^SPOILER_/.test(a.name || '')) return `<div class="spoilAtt" data-a="spoilAtt"><span class="spTag">SPOILER</span>${attHtml({ ...a, name: a.name.slice(8) })}</div>`;
   if (mime.startsWith('image/') && mime !== 'image/svg+xml') {
     const saved = S.gifs.some((g) => g.url === a.url);
     return `<div class="att"><img src="${url}" alt="${esc(a.name)}" loading="lazy" data-a="lightbox" data-src="${url}"><button class="save ${saved ? 'saved' : ''}" data-a="saveGif" data-url="${url}" title="${saved ? 'Saved to your GIFs' : 'Save to your GIF library'}">${saved ? '★ Saved' : '☆ Save'}</button>${a.url.startsWith('/f/') ? `<button class="save cap" data-a="captionGif" data-url="${url}" title="Add captions and make a GIF">✏️ Caption</button>` : ''}</div>`;
@@ -1346,7 +1369,7 @@ function renderComposerExtras() {
   else r.innerHTML = '';
   a.classList.toggle('hidden', !pending.length);
   a.innerHTML = pending.map((p) => `<div class="cAtt">${p.preview ? `<img src="${p.preview}" alt="">` : '<div style="height:80px;display:grid;place-items:center;font-size:30px">📄</div>'}
-    ${p.done ? '' : `<div class="prog">${p.error ? 'Failed' : Math.round(p.progress * 100) + '%'}</div>`}<div class="fn">${esc(p.name)}</div><button class="rm" data-a="rmAtt" data-id="${p.tmp}" title="Remove">✕</button></div>`).join('');
+    ${p.done ? '' : `<div class="prog">${p.error ? 'Failed' : Math.round(p.progress * 100) + '%'}</div>`}<div class="fn">${esc(p.name)}</div><button class="rm" data-a="rmAtt" data-id="${p.tmp}" title="Remove">✕</button><button class="spBtn ${p.spoiler ? 'on' : ''}" data-a="attSpoiler" data-id="${p.tmp}" title="${p.spoiler ? 'Unmark spoiler' : 'Mark as spoiler'}">${I.eye}</button>${p.spoiler ? '<span class="spLbl">SPOILER</span>' : ''}</div>`).join('');
 }
 function uploadFile(file, onProgress) {
   return new Promise((resolve, reject) => {
@@ -1374,7 +1397,7 @@ async function sendMsg() {
   const t = $('#cText'); if (!t) return;
   const content = t.value.trim();
   if (pending.some((p) => !p.done && !p.error)) return toast('Hang on, still uploading…');
-  const atts = pending.filter((p) => p.done).map((p) => ({ url: p.url, name: p.name, mime: p.mime, size: p.size }));
+  const atts = pending.filter((p) => p.done).map((p) => ({ url: p.url, name: (p.spoiler ? 'SPOILER_' : '') + p.name, mime: p.mime, size: p.size }));
   if (!content && !atts.length) return;
   if (content === '/shrug') t.value = '¯\\_(ツ)_/¯';
   const body = { channelId: S.view.channelId, content: content === '/shrug' ? '¯\\_(ツ)_/¯' : content, replyTo: S.reply, attachments: atts };
@@ -1409,7 +1432,7 @@ document.addEventListener('keydown', (e) => {
   } else if (e.target.id === 'editText') {
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); saveEdit(); }
     else if (e.key === 'Escape') { S.editing = null; renderMsgs(); $('#cText')?.focus(); }
-  } else if (e.key === 'Escape') { closePops(); closeModal(); $('#lightbox')?.remove(); $('.ctx')?.remove(); $('.profileCard')?.remove(); }
+  } else if (e.key === 'Escape') { $('#sidePanel')?.remove(); stopRecording(true); closePops(); closeModal(); $('#lightbox')?.remove(); $('.ctx')?.remove(); $('.profileCard')?.remove(); }
 });
 document.addEventListener('paste', (e) => {
   if (!$('#cText') || e.target.id === 'editText') return;
@@ -1610,20 +1633,6 @@ function inviteModal() {
     <label class="field"><span>Or just the code</span><div class="copyRow"><input class="input" readonly value="${esc(g.inviteCode)}" id="invCode"><button class="btn ghost" data-a="copy" data-src="invCode">Copy</button></div></label>
     <div class="acts"><button class="btn ghost" data-a="closeModal">Done</button></div>`);
 }
-function guildSettings() {
-  const g = S.guilds.get(S.view.guildId); if (!g) return;
-  const own = g.ownerId === S.me.id;
-  const w = modal(`<h3>${esc(g.name)}</h3><p class="sub">${own ? 'You own this server.' : `Owned by ${esc(user(g.ownerId).displayName)}.`}</p>
-    ${own ? `<div class="avEdit"><button class="gIcon" style="width:72px;height:72px" data-a="gIconUp" title="Change icon">${safeUrl(g.icon) ? `<img src="${safeUrl(g.icon)}" alt="">` : esc(g.name.slice(0, 2))}</button><div><button class="btn ghost" data-a="gIconUp">Upload icon</button>${g.icon ? ' <button class="btn ghost" data-a="gIconRm">Remove</button>' : ''}</div></div>
-    <form id="gsForm"><label class="field"><span>Server name</span><div class="copyRow"><input class="input" id="gsName" maxlength="50" value="${esc(g.name)}"><button class="btn">Save</button></div></label></form>` : ''}
-    <label class="field"><span>Invite code</span><div class="copyRow"><input class="input" readonly id="gsCode" value="${esc(g.inviteCode)}"><button class="btn ghost" data-a="copy" data-src="gsCode">Copy</button>${own ? '<button class="btn ghost" data-a="newInvite" title="Old code stops working">New code</button>' : ''}</div></label>
-    <hr class="s"><div class="secHead"><b>Custom emoji</b><span>${(g.emojis || []).length}/200 · PNG, GIF (animated!) or WebP</span><button class="btn ghost sm" data-a="emojiUp">Upload emoji</button></div>
-    <div class="emojiAdmin">${(g.emojis || []).map((e) => `<div class="ea"><img src="${safeUrl(e.url)}" alt=""><span>:${esc(e.name)}:</span>${e.createdBy === S.me.id || own ? `<button data-a="emojiRm" data-id="${e.id}" title="Remove">✕</button>` : ''}</div>`).join('') || '<p class="muted">No custom emoji yet. Use them in chat as :name:</p>'}</div>
-    <hr class="s"><div class="secHead"><b>Soundboard</b><span>${(g.sounds || []).length}/48 · short MP3/WAV/OGG under 2 MB</span><button class="btn ghost sm" data-a="soundUp">Add sound</button></div>
-    <div class="soundAdmin">${(g.sounds || []).map((x) => `<div class="sa"><button data-a="soundPreview" data-url="${safeUrl(x.url)}" title="Preview">${esc(x.emoji || '🔊')}</button><span>${esc(x.name)}</span>${x.createdBy === S.me.id || own ? `<button data-a="soundRm" data-id="${x.id}" title="Remove">✕</button>` : ''}</div>`).join('') || '<p class="muted">No sounds yet. Play them for everyone in voice from the 🔊 button.</p>'}</div>
-    <hr class="s"><div class="acts" style="justify-content:space-between"><button class="btn danger" data-a="leaveGuild">${own ? 'Delete server' : 'Leave server'}</button><button class="btn ghost" data-a="closeModal">Close</button></div>`);
-  const f = $('#gsForm', w); if (f) f.onsubmit = async (e) => { e.preventDefault(); await call('guild:update', { guildId: g.id, name: $('#gsName').value }); toast('Saved'); };
-}
 function confirmModal(title, text, okLabel, fn) {
   const w = modal(`<h3>${esc(title)}</h3><p class="sub">${esc(text)}</p><div class="acts"><button class="btn ghost" data-a="closeModal">Cancel</button><button class="btn danger" id="okBtn">${esc(okLabel)}</button></div>`);
   $('#okBtn', w).onclick = async () => { closeModal(); await fn(); };
@@ -1747,7 +1756,10 @@ function profileCard(uid, anchor) {
   const u = user(uid);
   const r = anchor.getBoundingClientRect();
   const el = document.createElement('div'); el.className = 'profileCard';
-  el.innerHTML = profileCardHtml(u) + `<div class="pcActs">${u.id !== S.me.id ? `<button class="btn full" data-a="openDm" data-uid="${u.id}">Message</button>${V.channelId && V.peersUids?.().includes(u.id) ? `<label class="volRow">${I.vol.replace('<svg', '<svg width="16" height="16"')}<input type="range" min="0" max="300" value="${Math.round((V.volumes[u.id] ?? 1) * 100)}" data-vol="${u.id}"><b>${Math.round((V.volumes[u.id] ?? 1) * 100)}%</b></label>` : ''}` : '<button class="btn ghost full" data-a="settings" data-t="profile">Edit profile</button>'}</div>`;
+  const pg = S.view.guildId ? S.guilds.get(S.view.guildId) : null;
+  const pRoles = pg ? rolesOf(pg, u.id) : [];
+  const modB = pg && outranks(pg, u.id) ? [can(pg, PERM.ROLES) && (pg.roles || []).length ? `<button class="btn ghost sm" data-a="modRoles" data-uid="${u.id}">Roles</button>` : '', can(pg, PERM.TIMEOUT) ? `<button class="btn ghost sm" data-a="modTimeout" data-uid="${u.id}">${timedOutLeft(pg, u.id) ? 'Remove timeout' : 'Timeout'}</button>` : '', can(pg, PERM.KICK) ? `<button class="btn ghost sm" data-a="modKick" data-uid="${u.id}">Kick</button>` : '', can(pg, PERM.BAN) ? `<button class="btn danger sm" data-a="modBan" data-uid="${u.id}">Ban</button>` : ''].join('') : '';
+  el.innerHTML = profileCardHtml(u) + (pRoles.length ? `<div class="pcRoles">${pRoles.map((r) => `<span class="rchip" style="--rc:${esc(r.color || '#99aab5')}">${esc(r.name)}</span>`).join('')}</div>` : '') + (modB ? `<div class="pcMod">${I.shield}${modB}</div>` : '') + `<div class="pcActs">${u.id !== S.me.id ? `<button class="btn full" data-a="openDm" data-uid="${u.id}">Message</button>${V.channelId && V.peersUids?.().includes(u.id) ? `<label class="volRow">${I.vol.replace('<svg', '<svg width="16" height="16"')}<input type="range" min="0" max="300" value="${Math.round((V.volumes[u.id] ?? 1) * 100)}" data-vol="${u.id}"><b>${Math.round((V.volumes[u.id] ?? 1) * 100)}%</b></label>` : ''}` : '<button class="btn ghost full" data-a="settings" data-t="profile">Edit profile</button>'}</div>`;
   if (u.theme?.a) el.style.setProperty('--pa', u.theme.a);
   if (u.theme?.b) el.style.setProperty('--pb', u.theme.b);
   document.body.append(el);
@@ -1765,7 +1777,7 @@ document.addEventListener('contextmenu', (e) => {
   e.preventDefault();
   if (t.dataset.ctx === 'chan') {
     const c = chan(+t.dataset.id); const g = S.guilds.get(c?.guildId); if (!c) return;
-    ctxMenu(e.clientX, e.clientY, `<button data-a="renameChan" data-id="${c.id}">Rename channel</button>${g?.ownerId === S.me.id ? `<button class="d" data-a="delChan" data-id="${c.id}">Delete channel</button>` : ''}`);
+    ctxMenu(e.clientX, e.clientY, `<button data-a="renameChan" data-id="${c.id}">Rename channel</button>${g && can(g, PERM.SERVER) ? `<button class="d" data-a="delChan" data-id="${c.id}">Delete channel</button>` : ''}`);
   } else if (t.dataset.ctx === 'vuser') {
     const uid = +t.dataset.uid; if (uid === S.me.id) return;
     volPop(uid, e.clientX, e.clientY);
@@ -1820,13 +1832,14 @@ function sheet(html, cls = '') {
 function findMsg(id) { for (const st of Object.values(S?.msgs || {})) { const m = st.list.find((x) => x.id === id); if (m) return m; } return null; }
 function msgSheet(id) {
   const m = findMsg(id); if (!m || m.content.startsWith('\u0001')) return;
-  const u = user(m.authorId), mine = m.authorId === S.me.id, c = chan(m.channelId), owner = c?.guildId && S.guilds.get(c.guildId)?.ownerId === S.me.id;
+  const u = user(m.authorId), mine = m.authorId === S.me.id, c = chan(m.channelId), owner = canModMsg(c);
   const preview = m.content ? esc(m.content.slice(0, 90)) + (m.content.length > 90 ? '…' : '') : '📎 Attachment';
   sheet(`<div class="sheetMsg">${av(u, { noDeco: true })}<div><b>${esc(u.displayName)}</b><span>${preview}</span></div></div>
     <div class="sheetReacts">${['👍', '😂', '❤️', '💀', '🔥', '😭', '👀'].map((e) => `<button data-a="react" data-id="${id}" data-e="${e}">${e}</button>`).join('')}<button data-a="reactPick" data-id="${id}" title="More">${I.smile}</button></div>
     <div class="sheetList"><button data-a="reply" data-id="${id}">${I.reply}<span>Reply</span></button>
     ${m.content ? `<button data-a="copyMsg" data-id="${id}">${I.clip}<span>Copy text</span></button>` : ''}
-    ${mine ? `<button data-a="edit" data-id="${id}">${I.edit}<span>Edit message</span></button>` : ''}
+    ${canPinIn(c) ? `<button data-a="pinMsg" data-id="${id}">${I.pin}<span>${m.pinned ? 'Unpin message' : 'Pin message'}</span></button>` : ''}
+    ${mine && !m.poll && !m.sticker ? `<button data-a="edit" data-id="${id}">${I.edit}<span>Edit message</span></button>` : ''}
     <button data-a="profile" data-uid="${u.id}">${I.users}<span>View profile</span></button>
     ${mine || owner ? `<button class="d" data-a="delMsg" data-id="${id}">${I.trash}<span>Delete message</span></button>` : ''}</div>`);
 }
@@ -2025,6 +2038,7 @@ async function joinVoice(channelId) {
   stopRing(channelId);
   if (V.mic) meter(S.me.id, V.mic);
   for (const p of r.peers || []) createPeer(p.socketId, p.userId);
+  W.state = r.watch || null; W.recvAt = Date.now();
   sfx.join(); pushState(); startMeterLoop();
   renderSide(); if (S.view.channelId === channelId) renderMain();
 }
@@ -2036,7 +2050,7 @@ async function rejoinVoice() {
   pushState();
 }
 function leaveVoice(silent) {
-  stopSounds();
+  stopSounds(); if (W.state) { W.state = null; renderWatch(); }
   if (!V.channelId) return;
   api('voice:leave');
   for (const sid of [...V.peers.keys()]) closePeer(sid);
@@ -2312,9 +2326,10 @@ function renderStage() {
     <button class="${V.cam ? 'lit' : ''}" data-a="toggleCam" title="${V.cam ? 'Turn camera off' : 'Turn camera on'}">${V.cam ? I.cam : I.camOff}</button>
     <button class="${V.screen ? 'lit' : ''}" data-a="toggleScreen" title="${V.screen ? 'Stop sharing' : 'Share your screen (' + (SHARE_Q[prefs.shareQ] || SHARE_Q['1080p30']).label + ')'}">${I.screen}</button>
     ${V.guildId ? `<button data-a="soundPop" title="Soundboard">${I.sound}</button>` : ''}
+    <button class="${W.state ? 'lit' : ''}" data-a="watchOpen" title="Watch YouTube together">${I.tv}</button>
     <button class="hang" data-a="leaveVoice" title="Leave">${I.hang}</button>`;
 }
-function attachStageMedia() { renderStage(); }
+function attachStageMedia() { renderStage(); if (W.state) renderWatch(); }
 // incoming call ringing
 const rings = new Map();
 function ringToast(channelId, from) {
@@ -2441,6 +2456,464 @@ if (desk && verLt(desk.version || '1.0.0', '1.2.0') && Date.now() - (LS.get('hud
 desk?.onUpdateReady?.((v) => updateBanner(`<span>✨ <b>Huddle ${esc(v)} is ready.</b> Restart to update (or it installs next time you quit).</span><button class="btn sm" data-k="restart">Restart now</button>`));
 
 window.addEventListener('beforeunload', () => { if (V.channelId) api('voice:leave'); });
+
+// =====================================================================
+// Link previews · voice messages · search · pins · polls · stickers · watch together · roles & moderation
+// =====================================================================
+const PERM = { ADMIN: 1, SERVER: 2, CHANNELS: 4, MESSAGES: 8, KICK: 16, BAN: 32, TIMEOUT: 64, ROLES: 128, PIN: 256, EXPRESSIONS: 512 };
+const PERM_INFO = [
+  ['ADMIN', 'Administrator', 'Can do everything below, no matter what else is set'],
+  ['SERVER', 'Manage server', 'Change name, icon and invite code, delete channels, remove anyone’s emoji, sounds and stickers'],
+  ['CHANNELS', 'Manage channels', 'Create channels, rename them and set topics'],
+  ['MESSAGES', 'Manage messages', 'Delete anyone’s messages and end anyone’s polls'],
+  ['PIN', 'Pin messages', 'Pin and unpin messages'],
+  ['EXPRESSIONS', 'Add emoji, sounds & stickers', 'Upload to the server’s emoji, soundboard and stickers'],
+  ['KICK', 'Kick members', 'Remove people (they can rejoin with an invite)'],
+  ['TIMEOUT', 'Time out members', 'Stop someone chatting, reacting and joining voice for a while'],
+  ['BAN', 'Ban members', 'Remove people and block them from rejoining'],
+  ['ROLES', 'Manage roles', 'Create and edit roles below their own and give them out'],
+];
+function myPerms(g, uid = S.me.id) {
+  if (!g) return 0; if (g.ownerId === uid) return 1023;
+  let p = g.everyonePerms ?? (PERM.CHANNELS | PERM.PIN | PERM.EXPRESSIONS);
+  for (const rid of g.memberRoles?.[uid] || []) { const r = (g.roles || []).find((x) => x.id === rid); if (r) p |= r.perms; }
+  return p & PERM.ADMIN ? 1023 : p;
+}
+const can = (g, bit) => !!(myPerms(g) & bit);
+function rankOf(g, uid) { if (!g) return 0; if (g.ownerId === uid) return 1e9; return Math.max(0, ...(g.memberRoles?.[uid] || []).map((id) => (g.roles || []).find((r) => r.id === id)?.position || 0)); }
+function rolesOf(g, uid) { return (g?.roles || []).filter((r) => (g.memberRoles?.[uid] || []).includes(r.id)).sort((a, b) => b.position - a.position); }
+const outranks = (g, uid) => uid !== S.me.id && rankOf(g, S.me.id) > rankOf(g, uid);
+const timedOutLeft = (g, uid = S.me.id) => { const t = g?.timeouts?.[uid]; return t && t > Date.now() ? t - Date.now() : 0; };
+const canPinIn = (c) => !!c && (!c.guildId || can(S.guilds.get(c.guildId), PERM.PIN));
+const canModMsg = (c) => !!c?.guildId && can(S.guilds.get(c.guildId), PERM.MESSAGES);
+const fmtLeft = (ms) => { const m = Math.ceil(ms / 60000); return m >= 1440 ? `${Math.round(m / 1440)}d` : m >= 60 ? `${Math.round(m / 60)}h` : `${m}m`; };
+Object.assign(I, {
+  search: svg('<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/>'),
+  pin: svg('<path d="M12 17v5M9 3h6l-1 6 4 4H6l4-4z"/>'),
+  poll: svg('<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>'),
+  sticker: svg('<path d="M15.5 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h9l7-7V8.5z"/><path d="M14 21v-5a2 2 0 0 1 2-2h5"/><path d="M8 13s1.5 2 4 2"/><path d="M9 9h.01M15 9h.01"/>'),
+  tv: svg('<rect x="2" y="7" width="20" height="14" rx="2"/><path d="M17 2l-5 5-5-5"/>'),
+  shield: svg('<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>'),
+  play: svg('<path d="M7 4v16l13-8z" fill="currentColor"/>'),
+  pause: svg('<path d="M7 4h4v16H7zM13 4h4v16h-4z" fill="currentColor"/>'),
+  eye: svg('<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>'),
+});
+
+// ---------------- link previews ----------------
+const UF = new Map(); // url -> data | 'loading'
+const URL_RE = /https?:\/\/[^\s<]+[^\s<.,;:!?)'"]/g;
+function msgLinks(m) {
+  if (!m.content || gifLink(m.content) || m.content.startsWith('\u0001')) return [];
+  const noCode = m.content.replace(/```[\s\S]*?```|`[^`\n]+`|\|\|[\s\S]*?\|\|/g, '').replace(/<https?:\/\/[^>]+>/g, '');
+  return [...new Set(noCode.match(URL_RE) || [])].filter((u) => !/klipy\.com|giphy\.com|tenor\.com/.test(u)).slice(0, 3);
+}
+function unfurlsHtml(m) {
+  const links = msgLinks(m); if (!links.length) return '';
+  return `<div class="unfs">${links.map((u) => {
+    const d = UF.get(u);
+    if (!d) { queueUnfurl(u); return `<div class="unf ph" data-unf="${esc(u)}"></div>`; }
+    if (d === 'loading') return `<div class="unf ph" data-unf="${esc(u)}"></div>`;
+    return unfurlCard(u, d);
+  }).join('')}</div>`;
+}
+function unfurlCard(u, d) {
+  if (!d || d.error) return '';
+  const img = safeUrl(d.image);
+  if (d.type === 'youtube') return `<div class="unf yt" style="--uc:${esc(d.color || '#ff0033')}"><div class="us">YouTube${d.author ? ' · ' + esc(d.author) : ''}</div><a class="ut" href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(d.title || 'YouTube video')}</a>
+    <div class="ytBox" data-a="ytPlay" data-id="${esc(d.id)}">${img ? `<img src="${img}" alt="" loading="lazy">` : ''}<span class="ytBtn">${I.play}</span></div></div>`;
+  if (d.type === 'image') return img ? `<div class="unf bare"><img class="uimg big" src="${img}" alt="" loading="lazy" data-a="lightbox" data-src="${img}"></div>` : '';
+  const big = d.big || d.type === 'tiktok';
+  return `<div class="unf ${big ? 'bigImg' : ''}" style="--uc:${esc(d.color || 'var(--bg4)')}"><div class="ub"><div class="us">${esc(d.site || '')}${d.author ? ' · ' + esc(d.author) : ''}</div>
+    ${d.title ? `<a class="ut" href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(d.title)}</a>` : ''}${d.desc ? `<div class="ud">${esc(d.desc)}</div>` : ''}</div>
+    ${img ? `<img class="uimg" src="${img}" alt="" loading="lazy" data-a="lightbox" data-src="${img}">` : ''}</div>`;
+}
+let ufQ = [], ufBusy = 0;
+function queueUnfurl(u) { if (UF.has(u)) return; UF.set(u, 'loading'); ufQ.push(u); pumpUnfurl(); }
+function pumpUnfurl() {
+  while (ufBusy < 3 && ufQ.length) {
+    const u = ufQ.shift(); ufBusy++;
+    fetch('/api/unfurl?url=' + encodeURIComponent(u), { headers: { Authorization: 'Bearer ' + token } }).then((r) => r.json()).catch(() => ({ error: 'x' }))
+      .then((d) => { UF.set(u, d); ufBusy--; pumpUnfurl(); paintUnfurl(u, d); });
+  }
+}
+function paintUnfurl(u, d) {
+  const box = $('#msgs'); if (!box) return;
+  const near = stick;
+  for (const el of $$('[data-unf]', box)) if (el.dataset.unf === u) { const html = unfurlCard(u, d); if (html) el.outerHTML = html; else el.remove(); }
+  if (near) box.scrollTop = box.scrollHeight;
+}
+
+// ---------------- voice messages ----------------
+const REC = { mr: null, chunks: [], start: 0, timer: null, cancel: false, chId: null };
+async function startRecording() {
+  if (REC.mr) return;
+  if (!window.MediaRecorder) return toast('Your browser can’t record audio');
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, ...(prefs.micId ? { deviceId: { ideal: prefs.micId } } : {}) } }); }
+  catch { return toast('Allow microphone access to send voice messages'); }
+  const type = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/mp4', 'audio/webm'].find((t) => MediaRecorder.isTypeSupported?.(t)) || '';
+  const mr = new MediaRecorder(stream, type ? { mimeType: type, audioBitsPerSecond: 64000 } : undefined);
+  Object.assign(REC, { mr, chunks: [], start: Date.now(), cancel: false, chId: S.view.channelId, reply: S.reply });
+  mr.ondataavailable = (e) => { if (e.data.size) REC.chunks.push(e.data); };
+  mr.onstop = async () => {
+    stream.getTracks().forEach((t) => t.stop()); clearInterval(REC.timer);
+    const dur = (Date.now() - REC.start) / 1000, chunks = REC.chunks, cancel = REC.cancel, chId = REC.chId, reply = REC.reply;
+    REC.mr = null; renderRecBar();
+    if (cancel) return; if (dur < 0.7) return toast('Hold on a bit longer to record');
+    const mime = (mr.mimeType || 'audio/webm').split(';')[0];
+    const blob = new Blob(chunks, { type: mime });
+    const peaks = await wavePeaks(blob);
+    const ext = mime.includes('mp4') ? 'm4a' : mime.includes('ogg') ? 'ogg' : 'webm';
+    const file = new File([blob], `voice-message_${Math.round(dur)}_${peaks}.${ext}`, { type: mime });
+    toast('Sending voice message…', 1500);
+    try {
+      const up = await uploadFile(file);
+      const r = await call('send', { channelId: chId, content: '', replyTo: reply, attachments: [{ url: up.url, name: file.name, mime, size: file.size }] });
+      if (!r.error) { if (S.reply === reply) { S.reply = null; renderComposerExtras(); } stick = true; }
+    } catch (e) { toast(e.message || 'Couldn’t send that'); }
+  };
+  mr.start(250);
+  REC.timer = setInterval(() => { const s = (Date.now() - REC.start) / 1000; const t = $('#recT'); if (t) t.textContent = mmss(s); if (s >= 300) stopRecording(); }, 250);
+  renderRecBar();
+}
+function stopRecording(cancel = false) { if (!REC.mr) return; REC.cancel = cancel; try { REC.mr.stop(); } catch {} }
+function renderRecBar() {
+  const box = $('#composer .cBox'); if (!box) return;
+  $('#recBar')?.remove(); box.classList.toggle('rec', !!REC.mr);
+  if (!REC.mr) return;
+  const b = document.createElement('div'); b.id = 'recBar'; b.className = 'recBar';
+  b.innerHTML = `<button class="iconBtn" data-a="recCancel" title="Cancel">${I.trash}</button><span class="recDot"></span><b id="recT">0:00</b><span class="recHint">Recording… tap send when you're done</span><button class="btn sm" data-a="recSend">Send ${I.send}</button>`;
+  box.append(b);
+}
+const mmss = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+async function wavePeaks(blob) {
+  try {
+    const buf = await audioCtx().decodeAudioData(await blob.arrayBuffer());
+    const d = buf.getChannelData(0), n = 40, step = Math.floor(d.length / n) || 1; const out = [];
+    let mx = 0.01; const raw = [];
+    for (let i = 0; i < n; i++) { let m = 0; for (let j = i * step; j < Math.min(d.length, (i + 1) * step); j += 16) m = Math.max(m, Math.abs(d[j])); raw.push(m); mx = Math.max(mx, m); }
+    for (const v of raw) out.push(Math.max(2, Math.round((v / mx) * 35)).toString(36));
+    return out.join('');
+  } catch { return ''.padEnd(40, 'i'); }
+}
+function voiceHtml(a, url) {
+  const m = /^voice-message_(\d+)_([0-9a-z]{0,40})\./.exec(a.name || '') || [];
+  const dur = +m[1] || 0, peaks = (m[2] || ''.padEnd(40, 'i')).split('').map((c) => parseInt(c, 36));
+  return `<div class="vmsg" data-vsrc="${url}"><button class="vPlay" data-a="vPlay">${I.play}</button><div class="vWave" data-a="vSeek">${peaks.map((p) => `<i style="height:${Math.max(10, p / 35 * 100)}%"></i>`).join('')}</div><span class="vTime">${mmss(dur)}</span><button class="vRate" data-a="vRate">1×</button></div>`;
+}
+const VP = { audio: null, el: null, rate: 1 };
+function vpStop() { if (VP.audio) { VP.audio.pause(); VP.audio = null; } if (VP.el) { VP.el.classList.remove('playing'); $('.vPlay', VP.el).innerHTML = I.play; } VP.el = null; }
+function vpPaint() {
+  const el = VP.el, a = VP.audio; if (!el || !a) return;
+  const f = a.duration && isFinite(a.duration) ? a.currentTime / a.duration : 0;
+  const bars = $$('.vWave i', el); const k = Math.round(f * bars.length); bars.forEach((b, i) => b.classList.toggle('on', i < k));
+  $('.vTime', el).textContent = mmss(a.currentTime);
+}
+
+// ---------------- side panel (search results / pins) ----------------
+function sidePanel(title, body, cls = '') {
+  $('#sidePanel')?.remove();
+  const p = document.createElement('div'); p.id = 'sidePanel'; p.className = 'sidePanel ' + cls;
+  p.innerHTML = `<div class="spHead"><b>${title}</b><button class="iconBtn" data-a="closePanel" title="Close">✕</button></div><div class="spBody">${body}</div>`;
+  document.body.append(p); return p;
+}
+function resultHtml(m, opts = {}) {
+  const u = user(m.authorId), c = chan(m.channelId);
+  const where = c ? (c.kind === 'text' ? '#' + esc(c.name) : esc(chanTitle(c))) : '';
+  const att = m.attachments?.length ? `<div class="rAtt">📎 ${m.attachments.length > 1 ? m.attachments.length + ' attachments' : esc(m.attachments[0].name.startsWith('voice-message') ? 'Voice message' : m.attachments[0].name)}</div>` : '';
+  const extra = m.poll ? `<div class="rAtt">📊 ${esc(m.poll.q)}</div>` : m.sticker ? `<div class="rAtt">🏷 Sticker: ${esc(m.sticker.name)}</div>` : '';
+  return `<div class="rItem" data-a="jumpTo" data-id="${m.id}">${av(u, { noDeco: true })}<div class="rBody"><div class="rHead"><b>${nameHtml(u)}</b><span>${where}</span><span>${stamp(m.createdAt)}</span></div>
+    ${m.content ? `<div class="rText">${fmt(m.content.length > 400 ? m.content.slice(0, 400) + '…' : m.content)}</div>` : ''}${att}${extra}</div>
+    ${opts.unpin ? `<button class="iconBtn rUnpin" data-a="pinMsg" data-id="${m.id}" data-on="0" title="Unpin">✕</button>` : ''}</div>`;
+}
+async function jumpTo(id, chIdHint) {
+  let ch = chIdHint || findMsg(id)?.channelId;
+  if (!ch || !S.msgs[ch]?.list.some((x) => x.id === id)) {
+    const r = await call('around', { messageId: id }); if (r.error) return;
+    ch = r.channelId; S.msgs[ch] = { list: r.messages, hasMore: r.hasMore, hasNewer: r.hasNewer, loading: false };
+  }
+  const c = chan(ch); if (!c) return;
+  if (S.view.channelId !== ch) go(c.guildId ? { guildId: c.guildId, channelId: ch } : { home: true, channelId: ch });
+  if (isPhone()) $('#sidePanel')?.remove();
+  requestAnimationFrame(() => { const el = document.getElementById('m' + id); if (!el) return; stick = false; el.scrollIntoView({ block: 'center' }); el.classList.add('hl'); setTimeout(() => el.classList.remove('hl'), 2000); });
+}
+
+// ---------------- search ----------------
+const SR = { q: '', from: null, has: [], offset: 0, list: [], total: 0, scope: null };
+function searchScope() { const c = chan(S.view.channelId); return S.view.guildId ? { guildId: S.view.guildId, label: S.guilds.get(S.view.guildId)?.name } : c ? { channelId: c.id, label: chanTitle(c) } : { label: 'your DMs' }; }
+function openSearch() {
+  SR.scope = searchScope(); SR.list = []; SR.total = 0; SR.offset = 0;
+  const g = SR.scope.guildId ? S.guilds.get(SR.scope.guildId) : null;
+  const people = g ? g.members.map(user) : SR.scope.channelId ? (chan(SR.scope.channelId).members || []).map(user) : [...S.users.values()];
+  const p = sidePanel(`${I.search} Search ${esc(SR.scope.label || '')}`, `<div class="srBox"><input class="input" id="srQ" placeholder="Search messages" value="${esc(SR.q)}" autocomplete="off">
+    <div class="srFilters"><select class="input sm" id="srFrom"><option value="">From anyone</option>${people.filter(Boolean).map((u) => `<option value="${u.id}" ${SR.from == u.id ? 'selected' : ''}>${esc(u.displayName)}</option>`).join('')}</select>
+    ${['image', 'video', 'gif', 'link', 'file', 'poll', 'sticker', 'pinned'].map((h) => `<button class="chip ${SR.has.includes(h) ? 'on' : ''}" data-a="srHas" data-h="${h}">${{ image: '🖼 Image', video: '🎞 Video', gif: 'GIF', link: '🔗 Link', file: '📎 File', poll: '📊 Poll', sticker: '🏷 Sticker', pinned: '📌 Pinned' }[h]}</button>`).join('')}</div></div>
+    <div id="srRes" class="srRes"><div class="muted srTip">Tip: filter by person or type, or just type words. Results show newest first.</div></div>`, 'search');
+  const q = $('#srQ', p); q.focus(); q.select();
+  let t = 0; q.oninput = () => { clearTimeout(t); t = setTimeout(() => runSearch(true), 350); };
+  q.onkeydown = (e) => { if (e.key === 'Enter') runSearch(true); };
+  $('#srFrom', p).onchange = (e) => { SR.from = e.target.value || null; runSearch(true); };
+}
+async function runSearch(reset) {
+  SR.q = $('#srQ')?.value.trim() || '';
+  if (reset) { SR.offset = 0; SR.list = []; }
+  if (!SR.q && !SR.from && !SR.has.length) { $('#srRes').innerHTML = '<div class="muted srTip">Type something, pick a person, or pick a filter.</div>'; return; }
+  $('#srRes').innerHTML = reset ? '<div class="muted srTip">Searching…</div>' : $('#srRes').innerHTML;
+  const r = await api('search', { ...SR.scope, label: undefined, q: SR.q, from: SR.from ? +SR.from : null, has: SR.has, offset: SR.offset });
+  if (r.error) { $('#srRes').innerHTML = `<div class="muted srTip">${esc(r.error)}</div>`; return; }
+  SR.list.push(...r.messages); SR.total = r.total; SR.offset = SR.list.length;
+  $('#srRes').innerHTML = `<div class="srCount">${SR.total} result${SR.total === 1 ? '' : 's'}</div>${SR.list.map((m) => resultHtml(m)).join('')}${SR.list.length < SR.total ? '<button class="btn ghost full" data-a="srMore">Load more</button>' : ''}`;
+}
+
+// ---------------- pins ----------------
+async function openPins() {
+  const c = chan(S.view.channelId); if (!c) return;
+  const p = sidePanel(`${I.pin} Pinned in ${c.kind === 'text' ? '#' + esc(c.name) : esc(chanTitle(c))}`, '<div class="muted srTip">Loading…</div>', 'pins');
+  const r = await api('pins', { channelId: c.id }); if (r.error) return;
+  $('.spBody', p).innerHTML = r.messages.length ? r.messages.map((m) => resultHtml(m, { unpin: canPinIn(c) })).join('') : `<div class="emptyPins">📌<b>No pins yet</b><span>${isPhone() ? 'Long-press' : 'Hover over'} a message and tap the pin to keep it here.</span></div>`;
+}
+
+// ---------------- polls ----------------
+function pollHtml(m) {
+  const pl = m.poll; const total = new Set(Object.values(pl.votes || {}).flat()).size;
+  const mine = new Set(Object.entries(pl.votes || {}).filter(([, us]) => us.includes(S.me.id)).map(([k]) => +k));
+  const max = Math.max(1, ...pl.opts.map((_, i) => (pl.votes?.[i] || []).length));
+  const c = chan(m.channelId); const canEnd = !pl.closed && (m.authorId === S.me.id || canModMsg(c));
+  const left = pl.ends && !pl.closed ? fmtLeft(pl.ends - Date.now()) + ' left' : '';
+  return `<div class="poll ${pl.closed ? 'closed' : ''}"><div class="pq">${esc(pl.q)}</div><div class="pSub">${pl.multi ? 'Pick as many as you like' : 'Pick one'}${pl.closed ? ' · Poll ended' : ''}</div>
+    ${pl.opts.map((o, i) => { const n = (pl.votes?.[i] || []).length; const pct = total ? Math.round(n / total * 100) : 0; const win = pl.closed && n === max && n > 0;
+      return `<button class="pOpt ${mine.has(i) ? 'mine' : ''} ${win ? 'win' : ''}" data-a="vote" data-id="${m.id}" data-o="${i}" ${pl.closed ? 'disabled' : ''} title="${esc((pl.votes?.[i] || []).map((x) => user(x).displayName).join(', ') || 'No votes yet')}">
+        <span class="pFill" style="width:${pct}%"></span><span class="pChk">${mine.has(i) ? '✓' : ''}</span><span class="pTxt">${esc(o)}${win ? ' 🏆' : ''}</span><span class="pN">${n} · ${pct}%</span></button>`; }).join('')}
+    <div class="pFoot">${total} vote${total === 1 ? '' : 's'}${left ? ' · ' + left : ''}${canEnd ? ` · <button class="linkBtn" data-a="pollEnd" data-id="${m.id}">End poll</button>` : ''}</div></div>`;
+}
+function pollModal() {
+  const c = chan(S.view.channelId); if (!c) return;
+  const w = modal(`<h3>${I.poll} Create a poll</h3><form id="poForm"><label class="field"><span>Question</span><input class="input" id="poQ" maxlength="300" placeholder="Who’s on tonight?"></label>
+    <div class="field"><span>Answers</span><div id="poOpts"></div><button type="button" class="btn ghost sm" id="poAdd">+ Add answer</button></div>
+    <div class="row2"><label class="field"><span>Ends</span><select class="input" id="poEnd"><option value="0">Never</option><option value="1">In 1 hour</option><option value="4">In 4 hours</option><option value="24" selected>In 24 hours</option><option value="72">In 3 days</option><option value="168">In 1 week</option></select></label>
+    <label class="check" style="align-self:end;margin-bottom:12px"><input type="checkbox" id="poMulti"> Allow multiple answers</label></div>
+    <div class="acts"><button type="button" class="btn ghost" data-a="closeModal">Cancel</button><button class="btn">Post poll</button></div></form>`, 'pollModal');
+  const opts = $('#poOpts', w);
+  const add = (v = '') => { if ($$('.poRow', opts).length >= 10) return toast('10 answers max'); const r = document.createElement('div'); r.className = 'poRow'; r.innerHTML = `<input class="input" maxlength="80" placeholder="Answer ${$$('.poRow', opts).length + 1}" value="${esc(v)}"><button type="button" class="iconBtn" title="Remove">✕</button>`; r.lastChild.onclick = () => { if ($$('.poRow', opts).length > 2) r.remove(); }; opts.append(r); return r; };
+  add(); add(); $('#poAdd', w).onclick = () => add().firstChild.focus(); $('#poQ', w).focus();
+  $('#poForm', w).onsubmit = async (e) => {
+    e.preventDefault();
+    const options = $$('.poRow input', opts).map((x) => x.value.trim()).filter(Boolean);
+    const r = await call('send', { channelId: c.id, content: '', poll: { q: $('#poQ', w).value, options, multi: $('#poMulti', w).checked, hours: +$('#poEnd', w).value } });
+    if (!r.error) { closeModal(); stick = true; }
+  };
+}
+
+// ---------------- stickers ----------------
+function allStickers() {
+  const cur = S.view.guildId; const gs = [...S.guilds.values()].sort((a, b) => (b.id === cur) - (a.id === cur));
+  return gs.filter((g) => (g.stickers || []).length).map((g) => ({ g, list: g.stickers }));
+}
+function openStickerPop() {
+  closePops(); const comp = $('#composer'); if (!comp) return;
+  const p = document.createElement('div'); p.className = 'pop stkPop'; p.id = 'stkPop';
+  const groups = allStickers(); const g = S.guilds.get(S.view.guildId);
+  p.innerHTML = `<div class="popHead"><b>Stickers</b><span class="sp"></span>${g && can(g, PERM.EXPRESSIONS) ? '<button class="btn ghost sm" data-a="stickerUp">+ Add sticker</button>' : ''}</div>
+    <div class="stkGrid">${groups.map(({ g: gg, list }) => `<h5>${esc(gg.name)}</h5>${list.map((s) => `<button class="stk" data-a="sendSticker" data-id="${s.id}" title="${esc(s.name)}"><img src="${safeUrl(s.url)}" alt="${esc(s.name)}" loading="lazy"></button>`).join('')}`).join('')
+      || `<div class="gifEmpty">🏷<br><b>No stickers yet</b><br>${g ? 'Add some with the button above: PNG, GIF or WebP, ideally square and under 2 MB.' : 'Stickers come from your servers. Add some in a server first.'}</div>`}</div>`;
+  comp.append(p); sizePop(p);
+}
+function stickerUpload(gid) {
+  const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'image/png,image/gif,image/webp,image/apng,image/jpeg';
+  inp.onchange = async () => {
+    const f = inp.files[0]; if (!f) return; if (f.size > 2 * 1048576) return toast('Stickers need to be under 2 MB');
+    promptModal('Name your sticker', 'Sticker name', f.name.replace(/\.[^.]+$/, '').slice(0, 30), async (name) => {
+      try { const up = await uploadFile(f); const r = await call('sticker:add', { guildId: gid, name, url: up.url }); if (r.error) return false; toast('Sticker added 🏷'); } catch (e) { toast(e.message); return false; }
+    }, `<div style="text-align:center;margin-bottom:10px"><img src="${URL.createObjectURL(f)}" style="max-width:160px;max-height:160px;border-radius:10px"></div>`);
+  };
+  inp.click();
+}
+
+// ---------------- watch together ----------------
+const W = { state: null, recvAt: 0, player: null, vid: null, squelch: 0, ytReady: null, timer: null };
+function ytId(s) { const m = /(?:youtube\.com\/(?:watch\?(?:.*&)?v=|shorts\/|live\/|embed\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/.exec(s || '') || /^([A-Za-z0-9_-]{11})$/.exec((s || '').trim()); return m ? m[1] : null; }
+function loadYT() {
+  if (W.ytReady) return W.ytReady;
+  W.ytReady = new Promise((res) => {
+    if (window.YT?.Player) return res();
+    const prev = window.onYouTubeIframeAPIReady; window.onYouTubeIframeAPIReady = () => { prev?.(); res(); };
+    const s = document.createElement('script'); s.src = 'https://www.youtube.com/iframe_api'; document.head.append(s);
+  });
+  return W.ytReady;
+}
+const wExpected = () => !W.state ? 0 : W.state.playing ? W.state.pos + (Date.now() - W.recvAt) / 1000 : W.state.pos;
+function setWatch(st) { W.state = st; W.recvAt = Date.now(); renderWatch(); }
+async function renderWatch() {
+  const stage = $('#stage');
+  if (!W.state || !V.channelId) { $('#watchBox')?.remove(); try { W.player?.destroy(); } catch {} W.player = null; W.vid = null; stage?.classList.remove('watching'); clearInterval(W.timer); W.timer = null; return; }
+  if (!stage) return;
+  stage.classList.add('watching');
+  let box = $('#watchBox');
+  if (!box) { box = document.createElement('div'); box.id = 'watchBox'; box.className = 'watchBox'; box.innerHTML = '<div class="wFrame"><div id="ytp"></div></div><div class="wBar" id="wBar"></div>'; stage.prepend(box); W.player = null; W.vid = null; }
+  $('#wBar').innerHTML = `${I.tv}<span class="wt">${esc(W.state.title || 'YouTube')}</span><span class="wBy">${W.state.playing ? 'playing' : 'paused'} by ${esc(user(W.state.by).displayName)}</span><button class="btn ghost sm" data-a="watchOpen">Change</button><button class="btn ghost sm" data-a="watchStop">Stop</button>`;
+  await loadYT();
+  if (!W.player || W.vid !== W.state.videoId) {
+    try { W.player?.destroy(); } catch {}
+    const holder = document.createElement('div'); holder.id = 'ytp'; $('#watchBox .wFrame').replaceChildren(holder);
+    W.vid = W.state.videoId; W.squelch = Date.now();
+    W.player = new YT.Player('ytp', { videoId: W.vid, playerVars: { autoplay: 1, playsinline: 1, rel: 0, modestbranding: 1, start: Math.floor(wExpected()) },
+      events: { onReady: () => syncWatch(true), onStateChange: onYtState } });
+  } else syncWatch();
+  if (!W.timer) W.timer = setInterval(() => syncWatch(), 4000);
+}
+function syncWatch(force) {
+  const p = W.player; if (!p?.getPlayerState || !W.state) return;
+  const st = p.getPlayerState(), want = wExpected(), cur = p.getCurrentTime?.() || 0;
+  if (force || Math.abs(cur - want) > 2) { W.squelch = Date.now(); p.seekTo(want, true); }
+  if (W.state.playing && st !== 1 && st !== 3) { W.squelch = Date.now(); p.playVideo(); }
+  if (!W.state.playing && st === 1) { W.squelch = Date.now(); p.pauseVideo(); }
+}
+function onYtState(e) {
+  if (Date.now() - W.squelch < 1500 || !W.state) return;
+  const pos = W.player.getCurrentTime?.() || 0;
+  if (e.data === 1 && (!W.state.playing || Math.abs(pos - wExpected()) > 2)) api('watch:ctl', { playing: true, pos });
+  else if ((e.data === 2 || e.data === 0) && W.state.playing) api('watch:ctl', { playing: false, pos });
+}
+function watchModal() {
+  const w = modal(`<h3>${I.tv} Watch together</h3><p class="sub">Everyone in this call watches the same YouTube video, in sync. Anyone can pause or skip.</p>
+    <form id="wForm"><label class="field"><span>YouTube link</span><input class="input" id="wUrl" placeholder="https://youtube.com/watch?v=…" autocomplete="off"></label>
+    <div class="acts"><button type="button" class="btn ghost" data-a="closeModal">Cancel</button><button class="btn">Start watching</button></div></form>`);
+  $('#wUrl', w).focus();
+  $('#wForm', w).onsubmit = async (e) => {
+    e.preventDefault(); const url = $('#wUrl', w).value.trim(); const id = ytId(url); if (!id) return toast('Paste a YouTube link');
+    const t = /[?&#]t=(\d+)/.exec(url);
+    let title = ''; try { const d = await (await fetch('/api/unfurl?url=' + encodeURIComponent('https://www.youtube.com/watch?v=' + id), { headers: { Authorization: 'Bearer ' + token } })).json(); title = d.title || ''; } catch {}
+    const r = await call('watch:set', { videoId: id, title, start: t ? +t[1] : 0 }); if (!r.error) closeModal();
+  };
+}
+
+// ---------------- server settings: roles, members, bans, stickers ----------------
+let gsTab = 'overview', roleEdit = null;
+function guildSettingsTabs(g) {
+  const tabs = [['overview', 'Overview'], ['expr', 'Emoji, sounds & stickers'], ['members', 'Members']];
+  if (can(g, PERM.ROLES)) tabs.push(['roles', 'Roles']);
+  if (can(g, PERM.BAN)) tabs.push(['bans', 'Bans']);
+  return `<div class="settingsNav gsNav">${tabs.map(([k, l]) => `<button class="${gsTab === k ? 'on' : ''}" data-a="gsTab" data-t="${k}">${l}</button>`).join('')}</div>`;
+}
+function permChecks(perms, myP, prefix) {
+  return `<div class="permList">${PERM_INFO.map(([k, l, d]) => { const bit = PERM[k]; const locked = !(myP & bit);
+    return `<label class="permRow ${locked ? 'locked' : ''}"><div><b>${l}</b><span>${d}</span></div><input type="checkbox" class="tog" data-perm="${bit}" data-pfx="${prefix}" ${perms & bit ? 'checked' : ''} ${locked ? 'disabled title="You don’t have this permission yourself"' : ''}></label>`; }).join('')}</div>`;
+}
+const readPerms = (w, prefix) => $$(`[data-pfx="${prefix}"]`, w).reduce((p, el) => p | (el.checked ? +el.dataset.perm : 0), 0);
+async function guildSettingsBody(g, tab) {
+  const own = g.ownerId === S.me.id, manage = can(g, PERM.SERVER), myP = myPerms(g);
+  if (tab === 'overview') return `<p class="sub">${own ? 'You own this server.' : `Owned by ${esc(user(g.ownerId).displayName)}.`}</p>
+    ${manage ? `<div class="avEdit"><button class="gIcon" style="width:72px;height:72px" data-a="gIconUp" title="Change icon">${safeUrl(g.icon) ? `<img src="${safeUrl(g.icon)}" alt="">` : esc(g.name.slice(0, 2))}</button><div><button class="btn ghost" data-a="gIconUp">Upload icon</button>${g.icon ? ' <button class="btn ghost" data-a="gIconRm">Remove</button>' : ''}</div></div>
+    <form id="gsForm"><label class="field"><span>Server name</span><div class="copyRow"><input class="input" id="gsName" maxlength="50" value="${esc(g.name)}"><button class="btn">Save</button></div></label></form>` : ''}
+    <label class="field"><span>Invite code</span><div class="copyRow"><input class="input" readonly id="gsCode" value="${esc(g.inviteCode)}"><button class="btn ghost" data-a="copy" data-src="gsCode">Copy</button>${manage ? '<button class="btn ghost" data-a="newInvite" title="Old code stops working">New code</button>' : ''}</div></label>
+    <div class="myPerms"><b>Your permissions here</b><span>${own ? 'Owner: everything' : PERM_INFO.filter(([k]) => myP & PERM[k]).map(([, l]) => l).join(' · ') || 'Just chatting'}</span></div>
+    <hr class="s"><div class="acts" style="justify-content:space-between"><button class="btn danger" data-a="leaveGuild">${own ? 'Delete server' : 'Leave server'}</button><button class="btn ghost" data-a="closeModal">Close</button></div>`;
+  if (tab === 'expr') {
+    const rm = (x) => x.createdBy === S.me.id || manage; const add = can(g, PERM.EXPRESSIONS);
+    return `<div class="secHead"><b>Custom emoji</b><span>${(g.emojis || []).length}/200 · PNG, GIF (animated!) or WebP</span>${add ? '<button class="btn ghost sm" data-a="emojiUp">Upload emoji</button>' : ''}</div>
+    <div class="emojiAdmin">${(g.emojis || []).map((e) => `<div class="ea"><img src="${safeUrl(e.url)}" alt=""><span>:${esc(e.name)}:</span>${rm(e) ? `<button data-a="emojiRm" data-id="${e.id}" title="Remove">✕</button>` : ''}</div>`).join('') || '<p class="muted">No custom emoji yet.</p>'}</div>
+    <hr class="s"><div class="secHead"><b>Stickers</b><span>${(g.stickers || []).length}/60 · PNG, GIF or WebP under 2 MB</span>${add ? '<button class="btn ghost sm" data-a="stickerUp">Add sticker</button>' : ''}</div>
+    <div class="stkAdmin">${(g.stickers || []).map((x) => `<div class="sk"><img src="${safeUrl(x.url)}" alt=""><span>${esc(x.name)}</span>${rm(x) ? `<button data-a="stickerRm" data-id="${x.id}" title="Remove">✕</button>` : ''}</div>`).join('') || '<p class="muted">No stickers yet. Send them with the sticker button next to GIF.</p>'}</div>
+    <hr class="s"><div class="secHead"><b>Soundboard</b><span>${(g.sounds || []).length}/48 · short MP3/WAV/OGG under 2 MB</span>${add ? '<button class="btn ghost sm" data-a="soundUp">Add sound</button>' : ''}</div>
+    <div class="soundAdmin">${(g.sounds || []).map((x) => `<div class="sa"><button data-a="soundPreview" data-url="${safeUrl(x.url)}" title="Preview">${esc(x.emoji || '🔊')}</button><span>${esc(x.name)}</span>${rm(x) ? `<button data-a="soundRm" data-id="${x.id}" title="Remove">✕</button>` : ''}</div>`).join('') || '<p class="muted">No sounds yet.</p>'}</div>`;
+  }
+  if (tab === 'members') {
+    const ms = g.members.map(user).filter(Boolean).sort((a, b) => rankOf(g, b.id) - rankOf(g, a.id) || a.displayName.localeCompare(b.displayName));
+    return `<p class="sub">${ms.length} member${ms.length === 1 ? '' : 's'}${can(g, PERM.KICK | PERM.BAN | PERM.TIMEOUT | PERM.ROLES) ? '. You can only act on people whose top role is below yours.' : ''}</p>
+      <div class="memAdmin">${ms.map((u) => { const tl = timedOutLeft(g, u.id); const act = outranks(g, u.id);
+        return `<div class="maRow">${av(u, { noDeco: true })}<div class="maInfo"><b>${nameHtml(u)}${u.id === g.ownerId ? ' 👑' : ''}${tl ? ` <span class="toBadge">⏳ ${fmtLeft(tl)}</span>` : ''}</b><div class="roleChips">${rolesOf(g, u.id).map((r) => `<span class="rchip" style="--rc:${esc(r.color || '#99aab5')}">${esc(r.name)}</span>`).join('')}</div></div>
+        <div class="btnRow">${act && can(g, PERM.ROLES) && (g.roles || []).length ? `<button class="btn ghost sm" data-a="modRoles" data-uid="${u.id}">Roles</button>` : ''}${act && can(g, PERM.TIMEOUT) ? `<button class="btn ghost sm" data-a="modTimeout" data-uid="${u.id}">${tl ? 'Untime' : 'Timeout'}</button>` : ''}${act && can(g, PERM.KICK) ? `<button class="btn ghost sm" data-a="modKick" data-uid="${u.id}">Kick</button>` : ''}${act && can(g, PERM.BAN) ? `<button class="btn danger sm" data-a="modBan" data-uid="${u.id}">Ban</button>` : ''}</div></div>`; }).join('')}</div>`;
+  }
+  if (tab === 'roles') {
+    if (roleEdit === 'everyone') return `<button class="linkBtn" data-a="roleBack">← All roles</button><h4>@everyone</h4><p class="muted">What everyone in the server can do, even with no roles.</p>${permChecks(g.everyonePerms ?? 772, myP & ~PERM.ADMIN, 'ev')}<div class="acts"><button class="btn" data-a="roleSaveEveryone">Save</button></div>`;
+    const r = roleEdit && (g.roles || []).find((x) => x.id === roleEdit);
+    if (r) { const editable = rankOf(g, S.me.id) > r.position;
+      return `<button class="linkBtn" data-a="roleBack">← All roles</button><div class="row2"><label class="field"><span>Role name</span><input class="input" id="reName" maxlength="30" value="${esc(r.name)}" ${editable ? '' : 'disabled'}></label><label class="field"><span>Color</span><input type="color" class="colorIn" id="reColor" value="${esc(r.color || '#99aab5')}" ${editable ? '' : 'disabled'}></label></div>
+      ${permChecks(r.perms, editable ? myP : 0, 're')}<div class="acts" style="justify-content:space-between">${editable ? `<button class="btn danger" data-a="roleDelete" data-id="${r.id}">Delete role</button><button class="btn" data-a="roleSave" data-id="${r.id}">Save role</button>` : '<span class="muted">This role is at or above yours, so you can’t edit it.</span>'}</div>`; }
+    const counts = {}; for (const rs of Object.values(g.memberRoles || {})) for (const id of rs) counts[id] = (counts[id] || 0) + 1;
+    return `<p class="sub">Roles give people extra permissions. Higher roles in the list outrank lower ones.</p>
+      <div class="roleList"><button class="roleRow" data-a="roleEdit" data-id="everyone"><span class="rdot" style="--rc:#99aab5"></span><b>@everyone</b><span class="muted">${g.members.length} members</span><span class="chev">›</span></button>
+      ${(g.roles || []).map((r) => `<button class="roleRow" data-a="roleEdit" data-id="${r.id}"><span class="rdot" style="--rc:${esc(r.color || '#99aab5')}"></span><b>${esc(r.name)}</b><span class="muted">${counts[r.id] || 0} member${counts[r.id] === 1 ? '' : 's'}</span><span class="chev">›</span></button>`).join('')}</div>
+      <form id="rcForm" class="copyRow" style="margin-top:12px"><input class="input" id="rcName" maxlength="30" placeholder="New role name, e.g. Mods"><input type="color" class="colorIn" id="rcColor" value="#5865f2"><button class="btn">Create role</button></form>`;
+  }
+  if (tab === 'bans') {
+    const r = await api('bans:list', { guildId: g.id });
+    return (r.bans || []).length ? `<div class="memAdmin">${r.bans.map((b) => `<div class="maRow">${av({ id: b.userId, displayName: b.displayName, avatar: b.avatar }, { noDeco: true })}<div class="maInfo"><b>${esc(b.displayName)}</b><span class="muted">@${esc(b.username)}${b.reason ? ' · ' + esc(b.reason) : ''}</span></div><button class="btn ghost sm" data-a="modUnban" data-uid="${b.userId}">Unban</button></div>`).join('')}</div>` : '<p class="muted">Nobody is banned. 😇</p>';
+  }
+  return '';
+}
+async function guildSettings(tab) {
+  const g = S.guilds.get(S.view.guildId); if (!g) return;
+  if (tab) gsTab = tab; if (!guildSettingsTabs(g).includes(`data-t="${gsTab}"`)) gsTab = 'overview';
+  const body = await guildSettingsBody(g, gsTab);
+  const w = modal(`<h3>${esc(g.name)}</h3>${guildSettingsTabs(g)}<div class="gsBody">${body}</div>${gsTab !== 'overview' ? '<div class="acts"><button class="btn ghost" data-a="closeModal">Close</button></div>' : ''}`, 'gsModal');
+  const f = $('#gsForm', w); if (f) f.onsubmit = async (e) => { e.preventDefault(); await call('guild:update', { guildId: g.id, name: $('#gsName').value }); toast('Saved'); };
+  const rc = $('#rcForm', w); if (rc) rc.onsubmit = async (e) => { e.preventDefault(); const r = await call('role:create', { guildId: g.id, name: $('#rcName').value, color: $('#rcColor').value, perms: 0 }); if (!r.error) { toast('Role created'); setTimeout(() => guildSettings('roles'), 200); } };
+}
+function modRolesMenu(uid) {
+  const g = S.guilds.get(S.view.guildId); const have = g.memberRoles?.[uid] || []; const mine = rankOf(g, S.me.id);
+  const w = modal(`<h3>Roles for ${esc(user(uid).displayName)}</h3><div class="roleList">${(g.roles || []).map((r) => `<label class="roleRow ${r.position >= mine ? 'locked' : ''}"><span class="rdot" style="--rc:${esc(r.color || '#99aab5')}"></span><b>${esc(r.name)}</b><span class="sp"></span><input type="checkbox" class="tog" data-rid="${r.id}" ${have.includes(r.id) ? 'checked' : ''} ${r.position >= mine ? 'disabled' : ''}></label>`).join('')}</div><div class="acts"><button class="btn" data-a="gsBack" data-t="members">Done</button></div>`);
+  for (const cb of $$('[data-rid]', w)) cb.onchange = async () => { const r = await call('role:assign', { roleId: +cb.dataset.rid, userId: uid, on: cb.checked }); if (r.error) cb.checked = !cb.checked; };
+}
+function modTimeoutMenu(uid) {
+  const g = S.guilds.get(S.view.guildId);
+  if (timedOutLeft(g, uid)) return call('member:timeout', { guildId: g.id, userId: uid, minutes: 0 }).then((r) => { if (!r.error) { toast('Timeout removed'); setTimeout(() => guildSettings('members'), 200); } });
+  const w = modal(`<h3>Time out ${esc(user(uid).displayName)}</h3><p class="sub">They can still read, but can’t send messages, react, vote or join voice until it ends.</p>
+    <div class="toGrid">${[[1, '60 seconds'], [5, '5 minutes'], [10, '10 minutes'], [60, '1 hour'], [1440, '1 day'], [10080, '1 week']].map(([m, l]) => `<button class="btn ghost" data-min="${m}">${l}</button>`).join('')}</div><div class="acts"><button class="btn ghost" data-a="closeModal">Cancel</button></div>`);
+  for (const b of $$('[data-min]', w)) b.onclick = async () => { const r = await call('member:timeout', { guildId: g.id, userId: uid, minutes: +b.dataset.min }); if (!r.error) { toast(`${user(uid).displayName} is timed out`); closeModal(); } };
+}
+
+Object.assign(A, {
+  ytPlay: (el) => { el.outerHTML = `<div class="ytBox playing"><iframe src="https://www.youtube-nocookie.com/embed/${encodeURIComponent(el.dataset.id)}?autoplay=1&playsinline=1&rel=0" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen frameborder="0"></iframe></div>`; },
+  micRec: () => startRecording(), recCancel: () => stopRecording(true), recSend: () => stopRecording(false),
+  vPlay: (el) => {
+    const box = el.closest('.vmsg');
+    if (VP.el === box && VP.audio) { if (VP.audio.paused) { VP.audio.play(); el.innerHTML = I.pause; box.classList.add('playing'); } else { VP.audio.pause(); el.innerHTML = I.play; box.classList.remove('playing'); } return; }
+    vpStop(); const a = new Audio(box.dataset.vsrc); a.playbackRate = VP.rate; if (prefs.spkId && a.setSinkId) a.setSinkId(prefs.spkId).catch(() => {});
+    VP.audio = a; VP.el = box; box.classList.add('playing'); el.innerHTML = I.pause;
+    a.ontimeupdate = vpPaint; a.onended = () => { vpPaint(); const b = VP.el; vpStop(); if (b) { $$('.vWave i', b).forEach((x) => x.classList.remove('on')); } };
+    a.play().catch(() => { toast('Couldn’t play that'); vpStop(); });
+  },
+  vSeek: (el, e) => { const box = el.closest('.vmsg'); if (VP.el !== box || !VP.audio?.duration) return; const r = el.getBoundingClientRect(); VP.audio.currentTime = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * VP.audio.duration; vpPaint(); },
+  vRate: (el) => { VP.rate = VP.rate === 1 ? 1.5 : VP.rate === 1.5 ? 2 : 1; if (VP.audio) VP.audio.playbackRate = VP.rate; $$('.vRate').forEach((b) => { b.textContent = VP.rate + '×'; }); },
+  spoilAtt: (el) => { el.closest('.spoilAtt')?.classList.add('shown'); },
+  attSpoiler: (el) => { const p = pending.find((x) => x.tmp === el.dataset.id); if (p) { p.spoiler = !p.spoiler; renderComposerExtras(); } },
+  plusMenu: (el) => {
+    const r = el.getBoundingClientRect();
+    ctxMenu(r.left, r.top - 210, `<button data-a="attachCtx">📎 Upload a file</button><button data-a="pollNew">📊 Create a poll</button><button data-a="micRecCtx">🎙 Voice message</button><button data-a="stickerCtx">🏷 Stickers</button><button data-a="gifMakerCtx">🎬 GIF maker</button>`);
+  },
+  pollNew: () => { $('.ctx')?.remove(); pollModal(); }, attachCtx: (el, e) => { $('.ctx')?.remove(); A.attach(el, e); }, stickerCtx: () => { $('.ctx')?.remove(); openStickerPop(); }, micRecCtx: () => { $('.ctx')?.remove(); startRecording(); }, gifMakerCtx: () => { $('.ctx')?.remove(); A.gifMaker?.(); },
+  vote: (el) => call('poll:vote', { messageId: +el.dataset.id, opt: +el.dataset.o }),
+  pollEnd: (el) => confirmModal('End this poll now?', 'Nobody can vote after it ends.', 'End poll', () => call('poll:end', { messageId: +el.dataset.id })),
+  pinMsg: async (el) => {
+    const id = +el.dataset.id; const m = findMsg(id); const on = el.dataset.on != null ? el.dataset.on === '1' : !m?.pinned;
+    const r = await call('pin', { messageId: id, on }); if (r.error) return;
+    toast(on ? '📌 Pinned' : 'Unpinned'); if ($('#sidePanel.pins')) openPins();
+  },
+  openPins: () => openPins(), openSearch: () => openSearch(), closePanel: () => $('#sidePanel')?.remove(),
+  srHas: (el) => { const h = el.dataset.h; SR.has = SR.has.includes(h) ? SR.has.filter((x) => x !== h) : [...SR.has, h]; el.classList.toggle('on'); runSearch(true); },
+  srMore: () => runSearch(false),
+  jumpTo: (el) => jumpTo(+el.dataset.id),
+  jump: (el) => jumpTo(+el.dataset.id, S.view.channelId),
+  jumpPresent: () => { const ch = S.view.channelId; delete S.msgs[ch]; stick = true; loadHistory(ch); },
+  stickerPop: () => openStickerPop(),
+  sendSticker: async (el) => { closePops(); const r = await call('send', { channelId: S.view.channelId, content: '', stickerId: +el.dataset.id, replyTo: S.reply }); if (!r.error) { S.reply = null; renderComposerExtras(); stick = true; } },
+  stickerUp: () => { const gid = S.view.guildId; if (!gid) return; closePops(); stickerUpload(gid); },
+  stickerRm: async (el) => { await call('sticker:remove', { id: +el.dataset.id }); setTimeout(() => guildSettings('expr'), 200); },
+  watchOpen: () => watchModal(), watchStop: () => api('watch:stop'),
+  guildMenu: () => guildSettings('overview'),
+  gsTab: (el) => { roleEdit = null; guildSettings(el.dataset.t); }, gsBack: (el) => guildSettings(el.dataset.t),
+  roleEdit: (el) => { roleEdit = el.dataset.id === 'everyone' ? 'everyone' : +el.dataset.id; guildSettings('roles'); },
+  roleBack: () => { roleEdit = null; guildSettings('roles'); },
+  roleSave: async (el) => { const w = $('.modal'); const r = await call('role:update', { roleId: +el.dataset.id, name: $('#reName').value, color: $('#reColor').value, perms: readPerms(w, 're') }); if (!r.error) { toast('Role saved'); roleEdit = null; setTimeout(() => guildSettings('roles'), 200); } },
+  roleSaveEveryone: async () => { const r = await call('guild:everyone', { guildId: S.view.guildId, perms: readPerms($('.modal'), 'ev') }); if (!r.error) { toast('Saved'); roleEdit = null; setTimeout(() => guildSettings('roles'), 200); } },
+  roleDelete: (el) => confirmModal('Delete this role?', 'Everyone who has it loses it.', 'Delete', async () => { await call('role:delete', { roleId: +el.dataset.id }); roleEdit = null; setTimeout(() => guildSettings('roles'), 200); }),
+  modRoles: (el) => { $('.profileCard')?.remove(); modRolesMenu(+el.dataset.uid); },
+  modTimeout: (el) => { $('.profileCard')?.remove(); modTimeoutMenu(+el.dataset.uid); },
+  modKick: (el) => { $('.profileCard')?.remove(); const uid = +el.dataset.uid; confirmModal(`Kick ${user(uid).displayName}?`, 'They can rejoin if someone sends them an invite.', 'Kick', async () => { const r = await call('member:kick', { guildId: S.view.guildId, userId: uid }); if (!r.error) toast('Kicked'); }); },
+  modBan: (el) => { $('.profileCard')?.remove(); const uid = +el.dataset.uid; const w = promptModal(`Ban ${user(uid).displayName}?`, 'Reason (optional, only mods see it)', '', async (reason) => { const r = await call('member:ban', { guildId: S.view.guildId, userId: uid, reason }); if (r.error) return false; toast('Banned'); }, '<p class="sub">They’re removed and can’t rejoin, even with an invite, until someone unbans them.</p>'); $('#pForm .btn:not(.ghost)', w).textContent = 'Ban'; $('#pForm .btn:not(.ghost)', w).classList.add('danger'); },
+  modUnban: async (el) => { const r = await call('member:unban', { guildId: S.view.guildId, userId: +el.dataset.uid }); if (!r.error) { toast('Unbanned'); guildSettings('bans'); } },
+});
 
 // boot
 if (token) start(); else showAuth();
