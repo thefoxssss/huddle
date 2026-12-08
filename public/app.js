@@ -236,7 +236,7 @@ function applyLook() {
 let syncT = 0;
 function syncSettings() {
   clearTimeout(syncT);
-  syncT = setTimeout(() => { if (socket?.connected) api('settings:save', { settings: { look: LOOK, prefs: { notifyAll: prefs.notifyAll, sounds: prefs.sounds, noise: prefs.noise, outVol: prefs.outVol, sbVol: prefs.sbVol, notifSound: prefs.notifSound, notifVol: prefs.notifVol, shareQ: prefs.shareQ, camQ: prefs.camQ, shareAudio: prefs.shareAudio, keys: prefs.keys, pttOnly: prefs.pttOnly, showGame: prefs.showGame, clipAlways: prefs.clipAlways } } }); }, 800);
+  syncT = setTimeout(() => { if (socket?.connected) api('settings:save', { settings: { look: LOOK, prefs: { notifyAll: prefs.notifyAll, sounds: prefs.sounds, noise: prefs.noise, outVol: prefs.outVol, sbVol: prefs.sbVol, notifSound: prefs.notifSound, notifVol: prefs.notifVol, shareQ: prefs.shareQ, camQ: prefs.camQ, shareAudio: prefs.shareAudio, keys: prefs.keys, pttOnly: prefs.pttOnly, showGame: prefs.showGame, clipAlways: prefs.clipAlways, groupClips: prefs.groupClips, voiceClip: prefs.voiceClip } } }); }, 800);
 }
 function saveLook() { LS.set('huddle_look', LOOK); applyLook(); applySizes(); syncSettings(); }
 applyLook();
@@ -945,7 +945,7 @@ function start() {
       mentions: LS.get('huddle_mentions', {}), msgs: {}, typing: {}, drafts: S?.drafts || {}, calls: {}, view: keepView || LS.get('huddle_view', { home: true }),
       showMembers: LS.get('huddle_members', true),
     };
-    if (r.settings && typeof r.settings === 'object') { LOOK = { ...LOOK_DEFAULT, ...(r.settings.look || {}) }; Object.assign(prefs, r.settings.prefs || {}); if (prefs.keys && !('clip' in prefs.keys)) prefs.keys.clip = 'Alt+C'; LS.set('huddle_look', LOOK); savePrefs(); applyLook(); }
+    if (r.settings && typeof r.settings === 'object') { LOOK = { ...LOOK_DEFAULT, ...(r.settings.look || {}) }; Object.assign(prefs, r.settings.prefs || {}); if (prefs.keys && !('clip' in prefs.keys)) prefs.keys.clip = 'Alt+C'; if (prefs.keys && !('gclip' in prefs.keys)) prefs.keys.gclip = 'Alt+Shift+C'; LS.set('huddle_look', LOOK); savePrefs(); applyLook(); }
     if (S.view.guildId && !S.guilds.has(S.view.guildId)) S.view = { home: true };
     if (S.view.channelId && !chan(S.view.channelId)) S.view.channelId = null;
     if (S.view.guildId && !S.view.channelId) S.view.channelId = firstText(S.guilds.get(S.view.guildId));
@@ -1004,6 +1004,7 @@ function bindSocket() {
     if (S.view.guildId === g.id && S.view.channelId && !g.channels.some((c) => c.id === S.view.channelId)) S.view.channelId = firstText(g);
     renderRail(); renderSide(); if (S.view.guildId === g.id) { renderMainHead(); renderMembers(); if (!$('#msgs') && !$('.stage')) renderMain(); }
   });
+  socket.on('clip:all', (d) => onGroupClip(d));
   socket.on('watch:state', ({ channelId, state }) => { if (V.channelId === channelId) setWatch(state); });
   socket.on('voice:kicked', ({ reason } = {}) => { if (V.channelId) { leaveVoice(true); toast(reason === 'timeout' ? 'You were timed out, so you left the call' : 'You were removed from the call'); } });
   socket.on('guild:remove', ({ guildId, reason }) => {
@@ -1327,17 +1328,17 @@ function msgHtml(m, first) {
     const body = fx ? m.content.slice(fx[0].length) : m.content;
     content = `<div class="mc ${onlyEmoji(m.content) || onlyCustomEmoji(m.content) ? 'jumbo' : ''}">${fx ? `<button class="fxTag" data-a="replayFx" data-k="${fx[1]}" title="Play again">${{ confetti: '🎉', fireworks: '🎆', hearts: '💖', snow: '❄️' }[fx[1]]} ${fx[1]}</button> ` : ''}${fmt(body)}${m.editedAt ? ' <span class="ed">(edited)</span>' : ''}</div>`;
   }
-  const atts = [...m.attachments];
+  const atts = m.clipgroup ? [] : [...m.attachments];
   if (m.content && gifLink(m.content) && S.editing !== m.id) atts.unshift({ url: m.content.trim(), name: 'gif', mime: 'image/gif' });
   const attH = (atts.length ? `<div class="atts">${atts.map(attHtml).join('')}</div>` : '')
     + (m.sticker ? `<div class="stkMsg"><img src="${safeUrl(m.sticker.url)}" alt="${esc(m.sticker.name)}" title="${esc(m.sticker.name)}" loading="lazy"></div>` : '')
-    + (m.poll ? pollHtml(m) : '') + (S.editing === m.id ? '' : unfurlsHtml(m));
+    + (m.clipgroup ? groupClipHtml(m) : '') + (m.poll ? pollHtml(m) : '') + (S.editing === m.id ? '' : unfurlsHtml(m));
   const reacts = Object.entries(m.reactions || {});
   const reH = reacts.length ? `<div class="reacts">${reacts.map(([e, us]) => `<button class="react ${us.includes(S.me.id) ? 'mine' : ''}" data-a="react" data-id="${m.id}" data-e="${esc(e)}" title="${esc(us.map((x) => user(x).displayName).join(', '))} · Shift+click for a super reaction">${emojiHtml(e)}<b>${us.length}</b></button>`).join('')}<button class="react" data-a="reactPick" data-id="${m.id}" title="Add reaction">${I.smile.replace('<svg', '<svg width="16" height="16"')}</button></div>` : '';
   const replyH = m.replyTo ? `<div class="reply" data-a="jump" data-id="${m.replyTo.id}">${m.replyTo.deleted ? '<span><i>Original message was deleted</i></span>' : `<b>@${esc(user(m.replyTo.authorId).displayName)}</b><span>${esc(m.replyTo.content || (m.replyTo.hasAttachment ? '📎 Attachment' : ''))}</span>`}</div>` : '';
   const acts = `<div class="mActs">${['👍', '😂', '❤️', '💀'].map((e) => `<button data-a="react" data-id="${m.id}" data-e="${e}" title="React ${e}">${e}</button>`).join('')}
     <button data-a="reactPick" data-id="${m.id}" title="More reactions">${I.smile}</button><button data-a="reply" data-id="${m.id}" title="Reply">${I.reply}</button>
-    ${canPinIn(c) ? `<button data-a="pinMsg" data-id="${m.id}" title="${m.pinned ? 'Unpin' : 'Pin'}" class="${m.pinned ? 'lit' : ''}">${I.pin}</button>` : ''}${mine && !m.poll && !m.sticker ? `<button data-a="edit" data-id="${m.id}" title="Edit">${I.edit}</button>` : ''}${mine || owner ? `<button data-a="delMsg" data-id="${m.id}" title="Delete">${I.trash}</button>` : ''}</div>`;
+    ${canPinIn(c) ? `<button data-a="pinMsg" data-id="${m.id}" title="${m.pinned ? 'Unpin' : 'Pin'}" class="${m.pinned ? 'lit' : ''}">${I.pin}</button>` : ''}${mine && !m.poll && !m.sticker && !m.clipgroup ? `<button data-a="edit" data-id="${m.id}" title="Edit">${I.edit}</button>` : ''}${mine || owner ? `<button data-a="delMsg" data-id="${m.id}" title="Delete">${I.trash}</button>` : ''}</div>`;
   const head = first ? `${replyH}<div class="mh"><span class="n" data-a="profile" data-uid="${u.id}">${nameHtml(u)}</span><span class="tm">${stamp(m.createdAt)}</span>${m.pinned ? `<span class="pinTag" title="Pinned">${I.pin}</span>` : ''}</div>` : '';
   return `<div class="msg ${first ? 'first' : ''} ${mentionsMe(m) ? 'mention' : ''}${fresh}" id="m${m.id}">${first ? av(u, { click: true }) : `<div class="gut">${timeOf(m.createdAt)}</div>`}<div>${head}${content}${attH}${reH}</div>${acts}</div>`;
 }
@@ -1712,6 +1713,9 @@ async function settingsModal(tab = settingsTab) {
     const clipKey = prefs.keys.clip || 'not set';
     const extra = `<hr class="s"><h4 class="tabTitle">${I.film} Clips</h4><p class="muted" style="margin-top:-4px">Press <span class="keyCap sm">${esc(clipKey)}</span> to save the last 30 seconds, including call audio. Huddle records any screen share you're in: yours, or one you're watching. Change the key in Keybinds.</p>
       ${desk?.clipScreenId ? `<label class="check"><input type="checkbox" id="apClip" ${prefs.clipAlways ? 'checked' : ''}> Always record my screen for clips, even when I'm not sharing (like Medal). Uses some CPU.</label>` : '<p class="muted">The desktop app can also record your screen when you’re not sharing.</p>'}
+      <hr class="s"><h4 class="tabTitle">${I.film} Group clips</h4><p class="muted" style="margin-top:-4px">Say <b>“Huddle, clip it”</b>, press <span class="keyCap sm">${esc(prefs.keys.gclip || 'not set')}</span> or tap the 🎬 ALL button in a call, and everyone’s view gets saved together.</p>
+      ${desk?.clipScreenId ? `<label class="check"><input type="checkbox" id="apGroup" ${prefs.groupClips ? 'checked' : ''}> Add my view to group clips (records my screen on my PC during calls; only uploaded when someone clips)</label>` : '<p class="muted">In the browser, your view is only included while you’re sharing your screen. The desktop app can include it automatically.</p>'}
+      <label class="check"><input type="checkbox" id="apVoice" ${prefs.voiceClip !== false ? 'checked' : ''}> Listen for “Huddle, clip it” during calls${desk?.setVoiceCmd ? ' (uses Windows’ offline speech recognition)' : ' (uses your browser’s speech recognition)'}</label>
       <hr class="s"><h4 class="tabTitle">${I.game} Game activity</h4>
       ${desk?.onGame ? `<label class="check"><input type="checkbox" id="apGame" ${prefs.showGame !== false ? 'checked' : ''}> Show friends what game I'm playing</label><p class="muted">${DESK_GAME ? `Right now: <b>${esc(DESK_GAME.name)}</b>` : 'No game detected right now.'}</p>` : '<p class="muted">The Huddle desktop app shows friends what game you’re playing. Browsers can’t see your games.</p>'}`;
     body = desk ? `<p>You're on the Huddle desktop app ${esc(desk.version || '')}.</p><p style="color:var(--ink2)">Server: <b>${esc(location.host)}</b></p><button class="btn ghost" data-a="changeServer">Change server</button>`
@@ -1725,6 +1729,8 @@ async function settingsModal(tab = settingsTab) {
   if (tab === 'look') bindLookTab(w);
   if (tab === 'app') {
     const c = $('#apClip', w); if (c) c.onchange = (e) => { prefs.clipAlways = e.target.checked; savePrefs(); syncSettings?.(); clipTick(); toast(e.target.checked ? `Clips on: press ${prefs.keys.clip || 'your clip key'} any time` : 'Always-on clips off'); };
+    const gg = $('#apGroup', w); if (gg) gg.onchange = (e) => { prefs.groupClips = e.target.checked; savePrefs(); clipTick(); };
+    const vv = $('#apVoice', w); if (vv) vv.onchange = (e) => { prefs.voiceClip = e.target.checked; savePrefs(); voiceCmdSync(); };
     const g = $('#apGame', w); if (g) g.onchange = (e) => { prefs.showGame = e.target.checked; savePrefs(); syncSettings?.(); pushActivity(); };
   }
   if (tab === 'keys') { const k = $('#kPtt', w); if (k) k.onchange = (e) => { prefs.pttOnly = e.target.checked; savePrefs(); applyPtt(); }; }
@@ -1851,7 +1857,7 @@ function msgSheet(id) {
     <div class="sheetList"><button data-a="reply" data-id="${id}">${I.reply}<span>Reply</span></button>
     ${m.content ? `<button data-a="copyMsg" data-id="${id}">${I.clip}<span>Copy text</span></button>` : ''}
     ${canPinIn(c) ? `<button data-a="pinMsg" data-id="${id}">${I.pin}<span>${m.pinned ? 'Unpin message' : 'Pin message'}</span></button>` : ''}
-    ${mine && !m.poll && !m.sticker ? `<button data-a="edit" data-id="${id}">${I.edit}<span>Edit message</span></button>` : ''}
+    ${mine && !m.poll && !m.sticker && !m.clipgroup ? `<button data-a="edit" data-id="${id}">${I.edit}<span>Edit message</span></button>` : ''}
     <button data-a="profile" data-uid="${u.id}">${I.users}<span>View profile</span></button>
     ${mine || owner ? `<button class="d" data-a="delMsg" data-id="${id}">${I.trash}<span>Delete message</span></button>` : ''}</div>`);
 }
@@ -1959,7 +1965,7 @@ const A = {
   captionGif: (el, e) => { e.stopPropagation(); gifMakerFromUrl(el.dataset.url); },
   keyRec: (el) => { recording = el.dataset.k; settingsModal('keys'); },
   keyClear: (el) => { prefs.keys[el.dataset.k] = ''; if (el.dataset.k === 'ptt') { prefs.pttOnly = false; applyPtt(); } savePrefs(); pushDesktopKeys(); settingsModal('keys'); },
-  keyReset: () => { prefs.keys = { mute: 'Ctrl+Shift+M', deafen: 'Ctrl+Shift+D', ptt: '', leave: '', clip: 'Alt+C' }; prefs.pttOnly = false; applyPtt(); savePrefs(); pushDesktopKeys(); settingsModal('keys'); },
+  keyReset: () => { prefs.keys = { mute: 'Ctrl+Shift+M', deafen: 'Ctrl+Shift+D', ptt: '', leave: '', clip: 'Alt+C', gclip: 'Alt+Shift+C' }; prefs.pttOnly = false; applyPtt(); savePrefs(); pushDesktopKeys(); settingsModal('keys'); },
   emailChange: () => { emailStep = 'enter'; S.pendingEmail = ''; settingsModal('account'); },
   emailCancel: () => { emailStep = null; S.pendingEmail = ''; settingsModal('account'); },
   emailSend: async () => {
@@ -2050,7 +2056,7 @@ async function joinVoice(channelId) {
   stopRing(channelId);
   if (V.mic) meter(S.me.id, V.mic);
   for (const p of r.peers || []) createPeer(p.socketId, p.userId);
-  W.state = r.watch || null; W.recvAt = Date.now();
+  W.state = r.watch || null; W.recvAt = Date.now(); setTimeout(groupClipIntro, 1200);
   sfx.join(); pushState(); startMeterLoop();
   renderSide(); if (S.view.channelId === channelId) renderMain();
 }
@@ -2339,6 +2345,7 @@ function renderStage() {
     <button class="${V.screen ? 'lit' : ''}" data-a="toggleScreen" title="${V.screen ? 'Stop sharing' : 'Share your screen (' + (SHARE_Q[prefs.shareQ] || SHARE_Q['1080p30']).label + ')'}">${I.screen}</button>
     ${V.guildId ? `<button data-a="soundPop" title="Soundboard">${I.sound}</button>` : ''}
     <button class="${W.state ? 'lit' : ''}" data-a="watchOpen" title="Watch YouTube together">${I.tv}</button>
+    <button class="gclipBtn" data-a="groupClip" title="Group clip: save everyone’s view (say “Huddle, clip it” or ${esc(prefs.keys.gclip || 'set a key')})">${I.film}<span>ALL</span></button>
     ${CLIP.key ? `<button class="clipRec" data-a="saveClip" title="Save the last 30 seconds (${esc(prefs.keys.clip || 'set a key in Keybinds')})">${I.film}</button>` : ''}
     <button class="hang" data-a="leaveVoice" title="Leave">${I.hang}</button>`;
 }
@@ -2379,8 +2386,8 @@ if (desk?.onPickSource) {
 // =====================================================================
 // Keybinds (Discord defaults: Ctrl+Shift+M mute, Ctrl+Shift+D deafen)
 // =====================================================================
-const KEY_ACTIONS = [['mute', 'Toggle mute'], ['deafen', 'Toggle deafen'], ['ptt', 'Push to talk (hold)'], ['leave', 'Leave voice'], ['clip', 'Save a clip (last 30s)']];
-prefs.keys = Object.assign({ mute: 'Ctrl+Shift+M', deafen: 'Ctrl+Shift+D', ptt: '', leave: '', clip: 'Alt+C' }, prefs.keys || {});
+const KEY_ACTIONS = [['mute', 'Toggle mute'], ['deafen', 'Toggle deafen'], ['ptt', 'Push to talk (hold)'], ['leave', 'Leave voice'], ['clip', 'Save a clip (last 30s)'], ['gclip', 'Group clip: everyone’s view']];
+prefs.keys = Object.assign({ mute: 'Ctrl+Shift+M', deafen: 'Ctrl+Shift+D', ptt: '', leave: '', clip: 'Alt+C', gclip: 'Alt+Shift+C' }, prefs.keys || {});
 function comboOf(e) {
   const k = e.key;
   if (['Control', 'Shift', 'Alt', 'Meta', 'AltGraph'].includes(k)) return null;
@@ -2431,6 +2438,7 @@ function runKeyAction(act, down, repeat) {
   else if (act === 'deafen') setDeaf(!V.deafened);
   else if (act === 'leave') { if (V.channelId) leaveVoice(); }
   else if (act === 'clip') { if (down && !repeat) saveClip(); }
+  else if (act === 'gclip') { if (down && !repeat) triggerGroupClip('key'); }
   else if (act === 'ptt') {
     if (down && !pttHeld && !repeat) { pttHeld = true; document.documentElement.classList.add('pttOn'); if (pttMode()) applyPtt(); }
     else if (!down && pttHeld) { pttHeld = false; document.documentElement.classList.remove('pttOn'); if (pttMode()) applyPtt(); }
@@ -2980,7 +2988,7 @@ function clipBuild(src) {
   clipStartSlot(a); setTimeout(() => clipStartSlot(b), CLIP_SPAN / 2);
 }
 async function clipDeskEnsure() {
-  const want = !!(desk?.clipScreenId && prefs.clipAlways);
+  const want = !!(desk?.clipScreenId && (prefs.clipAlways || (prefs.groupClips && V.channelId)));
   if (!want) { if (CLIP.desk) { CLIP.desk.getTracks().forEach((t) => t.stop()); CLIP.desk = null; } return; }
   if (CLIP.desk || CLIP.starting) return; CLIP.starting = true;
   try {
@@ -3048,6 +3056,102 @@ function clipReady() {
 }
 // clips posted in chat start at the moment the clip begins (they carry a few seconds of lead-in)
 document.addEventListener('loadedmetadata', (e) => { const v = e.target; if (v.tagName === 'VIDEO' && v.dataset.off) { try { v.currentTime = +v.dataset.off; } catch {} } }, true);
+
+// =====================================================================
+// Group clips: "Huddle, clip it" saves everyone's own POV into one synced multi-angle clip
+// =====================================================================
+const ownPov = () => !!CLIP.key && (CLIP.key === 'desk' || CLIP.key.startsWith('me:'));
+// grab the rolling buffer: calls back with the finished recording (blob, lead-in offset, mime, ext)
+function grabClip(cb) {
+  const live = CLIP.slots.filter((s) => s.mr?.state === 'recording' && !s.onDone);
+  if (!live.length) return false;
+  const sl = live.sort((x, y) => x.start - y.start)[0];
+  if ((Date.now() - sl.start) / 1000 < 2) return false;
+  sl.onDone = (chunks, start, type) => { const dur = (Date.now() - start) / 1000; const mime = type.split(';')[0]; cb(new Blob(chunks, { type: mime }), Math.max(0, dur - CLIP_LEN), mime, mime.includes('mp4') ? 'mp4' : 'webm'); };
+  sl.mr.stop(); return true;
+}
+async function triggerGroupClip(via = 'button') {
+  if (!V.channelId) return toast('Group clips work in calls');
+  const t = clipTarget(); if (!t) return toast('No text channel to post the clip in');
+  const r = await call('clip:all', { channelId: t.id, via }); if (r.dup) toast('Already clipping, hang on…');
+}
+const clipBeep = () => tone([880, 1175, 1568], 0.08, 0.02, 0.12);
+async function onGroupClip({ id, by, channelId }) {
+  clipBeep();
+  const who = by === S.me.id ? 'You' : user(by).displayName;
+  if (!ownPov()) { toast(`🎬 ${who} clipped it!${desk?.clipScreenId ? ' Turn on group clips in Settings → App to add your view.' : ' Share your screen to add your view next time.'}`, 4500); api('clip:skip', { id }); return; }
+  toast(`🎬 ${who} clipped it! Saving your view…`, 3000);
+  const ok = grabClip(async (blob, off, mime, ext) => {
+    if (blob.size > (CONFIG.maxFileMb || 50) * 1048576) { api('clip:skip', { id }); return toast('Your view was too big to upload'); }
+    try {
+      const name = `clip_${off.toFixed(1)}_pov.${ext}`;
+      const up = await uploadFile(new File([blob], name, { type: mime }));
+      const r = await api('clip:part', { id, url: up.url, name, mime, size: blob.size, off });
+      if (r.error) toast(r.error);
+    } catch (e) { toast('Couldn’t upload your view: ' + (e.message || 'error')); api('clip:skip', { id }); }
+  });
+  if (!ok) api('clip:skip', { id });
+}
+function groupClipHtml(m) {
+  const cg = m.clipgroup; const parts = (m.attachments || []).filter((a) => a.uid);
+  const fresh = Date.now() - m.createdAt < 120000;
+  const waiting = fresh ? (cg.expect || []).filter((u) => !parts.some((p) => p.uid === u) && !(cg.skip || []).includes(u)) : [];
+  const n = parts.length + waiting.length; const by = user(cg.by).displayName;
+  return `<div class="gclip ${parts.length ? '' : 'empty'}" data-mid="${m.id}"><div class="gcHead">${I.film}<b>Group clip</b><span>${parts.length} view${parts.length === 1 ? '' : 's'} · ${cg.via === 'voice' ? `“Huddle, clip it!” — ${esc(by)}` : `clipped by ${esc(by)}`}</span></div>
+    <div class="gcGrid n${Math.max(1, Math.min(n, 4))}">${parts.map((p, i) => `<div class="gcTile ${i === 0 ? 'focus' : ''}" data-a="gcFocus"><video src="${safeUrl(p.url)}" data-goff="${+p.off || 0}" preload="auto" playsinline ${i === 0 ? '' : 'muted'}></video><span class="gcName">${av(user(p.uid), { noDeco: true })}${esc(user(p.uid).displayName)}${i === 0 ? ' 🔊' : ''}</span></div>`).join('')}
+    ${waiting.map((u) => `<div class="gcTile wait"><div class="gcSpin"></div><span class="gcName">${av(user(u), { noDeco: true })}${esc(user(u).displayName)}</span><em>saving their view…</em></div>`).join('')}
+    ${!n ? '<div class="gcNone">Nobody had group clips on, so there’s nothing to show. Turn it on in Settings → App.</div>' : ''}</div>
+    ${parts.length ? `<div class="gcBar"><button class="gcPlay" data-a="gcPlay" title="Play everyone together">${I.play}</button><input type="range" class="gcSeek" min="0" max="${CLIP_LEN}" step="0.1" value="0"><span class="gcTime">0:00</span><button class="iconBtn" data-a="gcFull" title="Fullscreen">${I.expand}</button></div>` : ''}</div>`;
+}
+const gcVids = (box) => $$('.gcTile:not(.wait) video', box);
+const gcMain = (box) => $('.gcTile.focus video', box) || gcVids(box)[0];
+function gcSeekAll(box, pos) { for (const v of gcVids(box)) { try { v.currentTime = +v.dataset.goff + pos; } catch {} } }
+function gcLoop(box) {
+  if (!box.isConnected || !box.classList.contains('playing')) return;
+  const f = gcMain(box); if (!f) return; const pos = f.currentTime - +f.dataset.goff;
+  $('.gcSeek', box).value = pos; $('.gcTime', box).textContent = mmss(Math.max(0, pos));
+  for (const v of gcVids(box)) if (v !== f && !v.ended) { const d = (v.currentTime - +v.dataset.goff) - pos; if (Math.abs(d) > 0.35) { try { v.currentTime = +v.dataset.goff + pos; } catch {} } if (v.paused) v.play().catch(() => {}); }
+  if (pos >= CLIP_LEN - 0.1 || f.ended) { box.classList.remove('playing'); $('.gcPlay', box).innerHTML = I.play; gcVids(box).forEach((v) => v.pause()); return; }
+  setTimeout(() => gcLoop(box), 200);
+}
+document.addEventListener('input', (e) => { if (!e.target.classList?.contains('gcSeek')) return; const box = e.target.closest('.gclip'); gcSeekAll(box, +e.target.value); $('.gcTime', box).textContent = mmss(+e.target.value); });
+document.addEventListener('loadedmetadata', (e) => { const v = e.target; if (v.tagName === 'VIDEO' && v.dataset.goff && v.currentTime < +v.dataset.goff) { try { v.currentTime = +v.dataset.goff; } catch {} } }, true);
+
+// "Huddle, clip it" — Windows speech in the desktop app, the browser's speech recognition elsewhere
+const VC = { on: false, rec: null, last: 0 };
+function voiceClipFire() { if (Date.now() - VC.last < 8000 || !V.channelId || V.muted || V.deafened) return; VC.last = Date.now(); triggerGroupClip('voice'); }
+function voiceCmdSync() {
+  const want = !!V.channelId && prefs.voiceClip !== false;
+  if (want === VC.on) return; VC.on = want;
+  if (desk?.setVoiceCmd) { desk.setVoiceCmd(want).then((r) => { if (want && r && !r.ok) console.warn('voice command', r.reason); }); return; }
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition; if (!SR || isPhone()) return;
+  if (!want) { const r = VC.rec; VC.rec = null; try { r?.abort(); } catch {} return; }
+  const r = new SR(); r.continuous = true; r.interimResults = true; r.lang = 'en-US';
+  r.onresult = (e) => { for (let i = e.resultIndex; i < e.results.length; i++) { const t = e.results[i][0].transcript.toLowerCase(); if (/\b(huddle|hurdle|cuddle|hubble|puddle|huddl\w*)\b[\s,.!-]*(clip|clips|clipped|clipit)/.test(t)) { voiceClipFire(); break; } } };
+  r.onend = () => { if (VC.on && VC.rec === r) setTimeout(() => { try { r.start(); } catch {} }, 500); };
+  r.onerror = (e) => { if (/not-allowed|service-not-allowed/.test(e.error)) { VC.rec = null; } };
+  VC.rec = r; try { r.start(); } catch {}
+}
+desk?.onVoiceCmd?.((ev) => { if (ev === 'clip') voiceClipFire(); });
+setInterval(voiceCmdSync, 2000);
+function groupClipIntro() {
+  if (!desk?.clipScreenId || prefs.groupClips !== undefined) return;
+  const w = modal(`<h3>${I.film} Group clips are here</h3><p class="sub">While you’re in a call, Huddle keeps the last 30 seconds of your screen <b>on your PC only</b>. When anyone says <b>“Huddle, clip it”</b> (or presses ${esc(prefs.keys.gclip || 'the group clip key')}), everyone’s view gets saved and posted together, so you see every angle of the play.</p>
+    <p class="muted">Your screen is only uploaded when someone clips. You can change this any time in Settings → App.</p>
+    <div class="acts"><button class="btn ghost" id="gcOff">No thanks</button><button class="btn" id="gcOn">Turn on group clips</button></div>`);
+  $('#gcOn', w).onclick = () => { prefs.groupClips = true; savePrefs(); closeModal(); clipTick(); toast('Group clips on. Say “Huddle, clip it!”'); };
+  $('#gcOff', w).onclick = () => { prefs.groupClips = false; savePrefs(); closeModal(); };
+}
+Object.assign(A, {
+  groupClip: () => triggerGroupClip('button'),
+  gcPlay: (el) => {
+    const box = el.closest('.gclip'); const playing = box.classList.toggle('playing'); el.innerHTML = playing ? I.pause : I.play;
+    if (playing) { let pos = +$('.gcSeek', box).value; if (pos >= CLIP_LEN - 0.3) pos = 0; gcSeekAll(box, pos); for (const v of gcVids(box)) v.play().catch(() => {}); gcLoop(box); }
+    else gcVids(box).forEach((v) => v.pause());
+  },
+  gcFocus: (el) => { const box = el.closest('.gclip'); if (el.classList.contains('wait')) return; $$('.gcTile', box).forEach((t) => t.classList.toggle('focus', t === el)); for (const v of gcVids(box)) v.muted = v.closest('.gcTile') !== el; $$('.gcName', box).forEach((n) => { n.innerHTML = n.innerHTML.replace(/ 🔊$/, ''); }); const nm = $('.gcName', el); if (nm) nm.innerHTML += ' 🔊'; },
+  gcFull: (el) => el.closest('.gclip').requestFullscreen?.().catch(() => {}),
+});
 
 // boot
 if (token) start(); else showAuth();

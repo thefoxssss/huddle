@@ -98,6 +98,8 @@ export class Hub extends DurableObject {
     this.run('CREATE TABLE IF NOT EXISTS bans (guild_id INTEGER NOT NULL, user_id INTEGER NOT NULL, by_id INTEGER, reason TEXT, at INTEGER, PRIMARY KEY (guild_id, user_id))');
     this.run('CREATE TABLE IF NOT EXISTS unfurls (url TEXT PRIMARY KEY, data TEXT, at INTEGER)');
     this.run('CREATE TABLE IF NOT EXISTS watch (channel_id INTEGER PRIMARY KEY, data TEXT NOT NULL)');
+    addCol('messages', 'clipgroup', 'TEXT');
+    this.run('CREATE TABLE IF NOT EXISTS group_clips (id TEXT PRIMARY KEY, message_id INTEGER, channel_id INTEGER, voice_id INTEGER, by_id INTEGER, at INTEGER)');
   }
 
   // ---------- data shaping ----------
@@ -146,7 +148,7 @@ export class Hub extends DurableObject {
         replyTo: r.reply_to ? rmap[r.reply_to] || { id: r.reply_to, deleted: true } : null,
         attachments: JSON.parse(r.attachments || '[]'), reactions, editedAt: r.edited_at, createdAt: r.created_at,
         pinned: r.pinned_at ? { at: r.pinned_at, by: r.pinned_by } : null,
-        sticker: pj(r.sticker),
+        sticker: pj(r.sticker), clipgroup: pj(r.clipgroup),
         poll: r.poll ? (() => { const pl = pj(r.poll); if (!pl) return null; const v = {}; for (const x of votes) if (x.message_id === r.id) (v[x.opt] ||= []).push(x.user_id); return { ...pl, votes: v, closed: !!(pl.ends && pl.ends < now()) }; })() : null,
       };
     });
@@ -1034,6 +1036,44 @@ export class Hub extends DurableObject {
         this.run('UPDATE members SET timeout_until=? WHERE guild_id=? AND user_id=?', mins ? now() + mins * 60000 : null, gid, uid);
         if (mins) for (const s of this.socks()) if (s.a.uid === uid && s.a.voice?.guildId === gid) { this.leaveVoice(s.ws); this.send(s.ws, 'voice:kicked', { reason: 'timeout' }); }
         this.broadcastGuild(gid); this.pushVoice(gid); return;
+      }
+      // group clips: one person triggers, everyone in the call saves their own POV into one message
+      case 'clip:all': {
+        const cur = ws.deserializeAttachment(); if (!cur.voice) fail('Join a call first');
+        const vc = cur.voice.channelId; this.checkTimeout(me, cur.voice.guildId);
+        const recent = this.one('SELECT * FROM group_clips WHERE voice_id=? AND at>? ORDER BY at DESC LIMIT 1', vc, now() - 12000);
+        if (recent) return { id: recent.id, dup: true };
+        const t = this.channelAccess(me, d.channelId); if (!t || t.kind === 'voice') fail('Pick a text channel to post the clip in');
+        const inCall = this.socks().filter((x) => x.a.voice?.channelId === vc);
+        const id = rid(9);
+        const row = this.one('INSERT INTO messages(channel_id, author_id, content, attachments, created_at, clipgroup) VALUES(?,?,?,?,?,?) RETURNING *', t.id, me, '', '[]', now(),
+          JSON.stringify({ id, by: me, voice: vc, expect: [...new Set(inCall.map((x) => x.a.uid))], via: d.via === 'voice' ? 'voice' : 'button' }));
+        this.run('INSERT INTO group_clips VALUES(?,?,?,?,?,?)', id, row.id, t.id, vc, me, now());
+        this.toChannel(t, 'message', this.messagesOut([row])[0]);
+        for (const x of inCall) this.send(x.ws, 'clip:all', { id, by: me, channelId: t.id });
+        if (Math.random() < 0.05) this.run('DELETE FROM group_clips WHERE at<?', now() - 86400000);
+        return { id };
+      }
+      case 'clip:part': {
+        const gc = this.one('SELECT * FROM group_clips WHERE id=?', clean(d.id, 20)); if (!gc) fail('That clip expired');
+        if (gc.at < now() - 10 * 60000) fail('Too late to add to that clip');
+        const t = this.channelAccess(me, gc.channel_id); if (!t) fail('No access');
+        const m = this.one('SELECT * FROM messages WHERE id=?', gc.message_id); if (!m) fail('Clip was deleted');
+        const url = clean(d.url, 300); if (!url.startsWith('/f/')) fail('Upload first');
+        const atts = JSON.parse(m.attachments || '[]').filter((x) => x.uid !== me);
+        if (atts.length >= 12) fail('That clip is full');
+        atts.push({ url, name: clean(d.name, 120), mime: clean(d.mime, 100), size: Number(d.size) || 0, uid: me, off: Math.max(0, Number(d.off) || 0) });
+        this.run('UPDATE messages SET attachments=? WHERE id=?', JSON.stringify(atts), m.id);
+        this.toChannel(t, 'message:update', this.msgOut(m.id));
+        return;
+      }
+      case 'clip:skip': {
+        const gc = this.one('SELECT * FROM group_clips WHERE id=?', clean(d.id, 20)); if (!gc) return;
+        const m = this.one('SELECT * FROM messages WHERE id=?', gc.message_id); if (!m?.clipgroup) return;
+        const cg = JSON.parse(m.clipgroup); cg.skip = [...new Set([...(cg.skip || []), me])];
+        this.run('UPDATE messages SET clipgroup=? WHERE id=?', JSON.stringify(cg), m.id);
+        const t = this.one('SELECT * FROM channels WHERE id=?', m.channel_id); this.toChannel(t, 'message:update', this.msgOut(m.id));
+        return;
       }
       case 'activity:set': {
         const cur = ws.deserializeAttachment(); const g = d.game && typeof d.game === 'object' ? d.game : null;

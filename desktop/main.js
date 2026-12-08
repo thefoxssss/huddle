@@ -174,7 +174,42 @@ function scanGames() {
 ipcMain.on('game:get', (e) => { e.returnValue = lastGame; });
 app.whenReady().then(() => { if (process.platform === 'win32') { setTimeout(scanGames, 5000); setInterval(scanGames, 20000); } });
 
-app.on('will-quit', () => { globalShortcut.unregisterAll(); try { hook?.uIOhook.stop(); } catch {} });
+// Voice command: "Huddle, clip it" via Windows' built-in offline speech recognizer (System.Speech)
+let voiceProc = null;
+const VOICE_PS = `
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Speech
+try { $r = New-Object System.Speech.Recognition.SpeechRecognitionEngine([System.Globalization.CultureInfo]'en-US') } catch { $r = New-Object System.Speech.Recognition.SpeechRecognitionEngine }
+$c = New-Object System.Speech.Recognition.Choices
+$c.Add([string[]]@('huddle clip it','huddle clip that','hey huddle clip it','huddle clip this','huddle clip'))
+$gb = New-Object System.Speech.Recognition.GrammarBuilder; $gb.Append($c)
+$g = New-Object System.Speech.Recognition.Grammar($gb); $g.Name = 'cmd'; $r.LoadGrammar($g)
+$wb = New-Object System.Speech.Recognition.GrammarBuilder; $wb.AppendWildcard()
+$w = New-Object System.Speech.Recognition.Grammar($wb); $w.Name = 'other'; $r.LoadGrammar($w)
+$r.SetInputToDefaultAudioDevice()
+[Console]::Out.WriteLine('READY'); [Console]::Out.Flush()
+while ($true) {
+  $res = $r.Recognize([TimeSpan]::FromSeconds(30))
+  if ($res -and $res.Grammar.Name -eq 'cmd' -and $res.Confidence -ge 0.55) { [Console]::Out.WriteLine('CLIP ' + $res.Confidence); [Console]::Out.Flush() }
+}`;
+ipcMain.handle('voicecmd:set', (_e, on) => {
+  if (process.platform !== 'win32') return { ok: false, reason: 'windows-only' };
+  if (!on) { try { voiceProc?.kill(); } catch {} voiceProc = null; return { ok: true }; }
+  if (voiceProc) return { ok: true };
+  try {
+    const { spawn } = require('child_process');
+    const enc = Buffer.from(VOICE_PS, 'utf16le').toString('base64');
+    const p = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', enc], { windowsHide: true });
+    voiceProc = p; let buf = '';
+    p.stdout.on('data', (d) => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1); if (line.startsWith('CLIP')) win?.webContents.send('voicecmd', 'clip'); else if (line === 'READY') win?.webContents.send('voicecmd', 'ready'); } });
+    p.stderr.on('data', (d) => console.warn('voicecmd', String(d).slice(0, 300)));
+    p.on('exit', () => { if (voiceProc === p) { voiceProc = null; win?.webContents.send('voicecmd', 'stopped'); } });
+    return { ok: true };
+  } catch (e) { return { ok: false, reason: e.message }; }
+});
+
+app.on('will-quit', () => { try { voiceProc?.kill(); } catch {}
+  globalShortcut.unregisterAll(); try { hook?.uIOhook.stop(); } catch {} });
 
 function createTray() {
   tray = new Tray(nativeImage.createFromPath(path.join(__dirname, 'build', 'tray.png')));

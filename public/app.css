@@ -964,3 +964,38 @@ hr.s{border:0;border-top:1px solid var(--line);margin:18px 0}
 .pcAct .pr{display:flex;gap:10px;align-items:center}
 .pcAct .pr>svg{width:36px;height:36px;padding:7px;border-radius:10px;background:var(--acc);color:var(--accInk);flex:none}
 .pcAct b{display:block;font-size:14px}.pcAct span{font-size:12px;color:var(--ink2)}
+
+/* ===================== group clips ===================== */
+.gclip{background:var(--bg1);border:1px solid var(--line);border-radius:16px;padding:10px;max-width:720px;margin-top:4px}
+.gclip:fullscreen{max-width:none;display:flex;flex-direction:column;background:#000;border-radius:0;padding:14px}
+.gclip:fullscreen .gcGrid{flex:1}
+.gcHead{display:flex;align-items:center;gap:8px;padding:2px 4px 10px}.gcHead svg{width:18px;height:18px;color:#ff5468}
+.gcHead b{font-size:15px}.gcHead span{color:var(--ink3);font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.gcGrid{display:grid;gap:6px;grid-template-columns:1fr 1fr;grid-auto-rows:minmax(90px,auto)}
+.gcGrid.n1{grid-template-columns:1fr}
+.gcTile{position:relative;background:#000;border-radius:10px;overflow:hidden;aspect-ratio:16/9;cursor:pointer;outline:2px solid transparent;transition:outline-color .15s}
+.gcTile video{width:100%;height:100%;object-fit:contain;display:block}
+.gcGrid:not(.n1) .gcTile.focus{grid-column:1/-1;outline-color:var(--acc)}
+.gcTile:hover{outline-color:var(--bg4)}
+.gcName{position:absolute;left:6px;bottom:6px;display:inline-flex;align-items:center;gap:5px;background:#000b;color:#fff;font-size:12px;font-weight:700;padding:3px 8px 3px 4px;border-radius:99px}
+.gcName .av{width:18px;height:18px;font-size:9px}
+.gcTile.wait{display:grid;place-items:center;background:var(--bg2);cursor:default}
+.gcTile.wait em{position:absolute;top:50%;margin-top:22px;font-size:12px;color:var(--ink3);font-style:normal}
+.gcSpin{width:28px;height:28px;border-radius:50%;border:3px solid var(--bg4);border-top-color:var(--acc);animation:spin .9s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.gcNone{grid-column:1/-1;padding:16px;color:var(--ink2);font-size:14px;text-align:center}
+.gcBar{display:flex;align-items:center;gap:10px;padding:10px 4px 2px}
+.gcPlay{width:40px;height:40px;border-radius:50%;background:var(--acc);color:var(--accInk);display:grid;place-items:center;flex:none}.gcPlay svg{width:16px;height:16px}
+.gcSeek{flex:1;accent-color:var(--acc)}
+.gcTime{font-size:12px;color:var(--ink2);font-variant-numeric:tabular-nums;min-width:34px}
+.stageBar button.gclipBtn{width:auto;padding:0 14px;border-radius:26px;gap:6px;display:inline-flex;align-items:center;background:linear-gradient(135deg,#ff3b4f,#9b59b6);color:#fff}
+.gclipBtn span{font-size:11px;font-weight:900;letter-spacing:.06em}
+@media(max-width:700px){.gcGrid{grid-template-columns:1fr}.gcGrid .gcTile.focus{grid-column:auto}}
+/* group clip layout: picked view big on top, everyone else as thumbnails underneath */
+.gcGrid{grid-template-columns:repeat(4,minmax(0,1fr));grid-auto-rows:auto}
+.gcGrid.n1 .gcTile,.gcGrid .gcTile.focus{grid-column:1/-1;order:-1}
+.gcGrid.n1{grid-template-columns:1fr}
+.gcTile video{position:absolute;inset:0}
+.gcGrid:not(.n1) .gcTile:not(.focus) .gcName{font-size:11px;padding:2px 6px 2px 3px}
+.gcTile.wait{aspect-ratio:16/9}
+@media(max-width:700px){.gcGrid{grid-template-columns:repeat(3,minmax(0,1fr))}.gcGrid .gcTile.focus{grid-column:1/-1}}
