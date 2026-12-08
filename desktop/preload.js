@@ -22,6 +22,7 @@ contextBridge.exposeInMainWorld('huddleDesktop', {
   onGame: (fn) => { ipcRenderer.on('game', (_e, g) => fn(g || null)); fn(ipcRenderer.sendSync('game:get') || null); },
   startAppAudio: () => ipcRenderer.invoke('appaudio:start'),
   stopAppAudio: () => ipcRenderer.send('appaudio:stop'),
+  setShareAudioMode: (m) => ipcRenderer.send('appaudio:mode', m),
   onAppAudio: (fn) => { ipcRenderer.on('appaudio:data', (_e, chunk) => fn(chunk)); },
   onAppAudioEnded: (fn) => ipcRenderer.on('appaudio:ended', () => fn()),
   setVoiceCmd: (on) => ipcRenderer.invoke('voicecmd:set', !!on),

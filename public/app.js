@@ -236,7 +236,7 @@ function applyLook() {
 let syncT = 0;
 function syncSettings() {
   clearTimeout(syncT);
-  syncT = setTimeout(() => { if (socket?.connected) api('settings:save', { settings: { look: LOOK, prefs: { notifyAll: prefs.notifyAll, sounds: prefs.sounds, noise: prefs.noise, outVol: prefs.outVol, sbVol: prefs.sbVol, notifSound: prefs.notifSound, notifVol: prefs.notifVol, shareQ: prefs.shareQ, camQ: prefs.camQ, shareAudio: prefs.shareAudio, keys: prefs.keys, pttOnly: prefs.pttOnly, showGame: prefs.showGame, clipAlways: prefs.clipAlways, groupClips: prefs.groupClips, voiceClip: prefs.voiceClip, upMbps: prefs.upMbps } } }); }, 800);
+  syncT = setTimeout(() => { if (socket?.connected) api('settings:save', { settings: { look: LOOK, prefs: { notifyAll: prefs.notifyAll, sounds: prefs.sounds, noise: prefs.noise, outVol: prefs.outVol, sbVol: prefs.sbVol, notifSound: prefs.notifSound, notifVol: prefs.notifVol, shareQ: prefs.shareQ, camQ: prefs.camQ, shareAudio: prefs.shareAudio, keys: prefs.keys, pttOnly: prefs.pttOnly, showGame: prefs.showGame, clipAlways: prefs.clipAlways, groupClips: prefs.groupClips, voiceClip: prefs.voiceClip, upMbps: prefs.upMbps, shareAudioMode: prefs.shareAudioMode } } }); }, 800);
 }
 function saveLook() { LS.set('huddle_look', LOOK); applyLook(); applySizes(); syncSettings(); }
 applyLook();
@@ -945,7 +945,7 @@ function start() {
       mentions: LS.get('huddle_mentions', {}), msgs: {}, typing: {}, drafts: S?.drafts || {}, calls: {}, view: keepView || LS.get('huddle_view', { home: true }),
       showMembers: LS.get('huddle_members', true),
     };
-    if (r.settings && typeof r.settings === 'object') { LOOK = { ...LOOK_DEFAULT, ...(r.settings.look || {}) }; Object.assign(prefs, r.settings.prefs || {}); if (prefs.keys && !('clip' in prefs.keys)) prefs.keys.clip = 'Alt+C'; if (prefs.keys && !('gclip' in prefs.keys)) prefs.keys.gclip = 'Alt+Shift+C'; LS.set('huddle_look', LOOK); savePrefs(); applyLook(); }
+    if (r.settings && typeof r.settings === 'object') { LOOK = { ...LOOK_DEFAULT, ...(r.settings.look || {}) }; Object.assign(prefs, r.settings.prefs || {}); desk?.setShareAudioMode?.(prefs.shareAudioMode || 'smart'); if (prefs.keys && !('clip' in prefs.keys)) prefs.keys.clip = 'Alt+C'; if (prefs.keys && !('gclip' in prefs.keys)) prefs.keys.gclip = 'Alt+Shift+C'; LS.set('huddle_look', LOOK); savePrefs(); applyLook(); }
     if (S.view.guildId && !S.guilds.has(S.view.guildId)) S.view = { home: true };
     if (S.view.channelId && !chan(S.view.channelId)) S.view.channelId = null;
     if (S.view.guildId && !S.view.channelId) S.view.channelId = firstText(S.guilds.get(S.view.guildId));
@@ -1699,6 +1699,7 @@ async function settingsModal(tab = settingsTab) {
       <label class="field"><span>Camera quality</span><select class="input" id="sCamQ">${Object.entries(CAM_Q).map(([k, q]) => `<option value="${k}" ${(prefs.camQ || '720p') === k ? 'selected' : ''}>${q.label}</option>`).join('')}</select></label>
       <label class="check" style="margin:-4px 0 14px"><input type="checkbox" id="sShareAudio" ${prefs.shareAudio !== false ? 'checked' : ''}> Share computer sound when I screen share</label>
       <label class="field"><span>Your internet upload speed</span><select class="input" id="sUp">${[[3, 'Slow (3 Mbps)'], [8, 'Normal (8 Mbps)'], [20, 'Fast (20 Mbps)'], [50, 'Very fast (50+ Mbps)']].map(([v, l]) => `<option value="${v}" ${(prefs.upMbps || 8) === v ? 'selected' : ''}>${l}</option>`).join('')}</select><small class="muted">Video is split between everyone in the call so voice never gets choppy. Pick lower if friends hear you robotic.</small></label>
+      ${desk?.setShareAudioMode ? `<label class="field"><span>Screen share sound</span><select class="input" id="sShareMode"><option value="smart" ${(prefs.shareAudioMode || 'smart') === 'smart' ? 'selected' : ''}>Smart: game/app sound only, friends never hear themselves</option><option value="classic" ${prefs.shareAudioMode === 'classic' ? 'selected' : ''}>Classic: all PC sound (friends may hear an echo of themselves)</option></select></label>` : ''}
       <label class="field"><span>Screen share quality</span><select class="input" id="sShare">${Object.entries(SHARE_Q).map(([k, q]) => `<option value="${k}" ${(prefs.shareQ || '1080p30') === k ? 'selected' : ''}>${q.label}</option>`).join('')}</select></label>
       <hr class="s"><button class="btn ghost" data-a="micTest">Test my mic</button><div class="meter"><i id="micLvl"></i></div>
       <p style="color:var(--ink3);font-size:13px">${devs.some((d) => d.label) ? '' : 'Device names show up after you allow mic access once.'}</p>`;
@@ -1747,6 +1748,7 @@ async function settingsModal(tab = settingsTab) {
     $('#sOut', w).oninput = (e) => { prefs.outVol = e.target.value / 100; $('#outV').textContent = e.target.value + '%'; applyVolumes(); savePrefs(); };
     $('#sSb', w).oninput = (e) => { prefs.sbVol = e.target.value / 100; $('#sbV').textContent = e.target.value + '%'; sbApply(); savePrefs(); };
     $('#sShare', w).onchange = (e) => { prefs.shareQ = e.target.value; savePrefs(); toast('Applies next time you share'); };
+    $('#sShareMode', w)?.addEventListener('change', (e) => { prefs.shareAudioMode = e.target.value; savePrefs(); desk?.setShareAudioMode?.(prefs.shareAudioMode); toast('Applies next time you share'); });
     $('#sUp', w).onchange = (e) => { prefs.upMbps = +e.target.value; savePrefs(); retuneAll(); toast('Saved'); };
     $('#sCamQ', w).onchange = (e) => { prefs.camQ = e.target.value; savePrefs(); if (V.cam) { stopCam(); startCam(); } };
     $('#sShareAudio', w).onchange = (e) => { prefs.shareAudio = e.target.checked; savePrefs(); };
@@ -2330,8 +2332,13 @@ async function startScreen() {
 // Desktop app: sound for screen shares comes from a small Windows helper that leaves Huddle's own audio out
 // (window share = just that app's sound; screen share = everything except Huddle), so friends never hear themselves.
 const AA = { ctx: null, node: null, dest: null, carry: null, ready: null };
-const AA_WORKLET = `class P extends AudioWorkletProcessor{constructor(){super();this.n=48000*2*2;this.b=new Float32Array(this.n);this.w=0;this.r=0;this.port.onmessage=(e)=>{const s=new Int16Array(e.data);let w=this.w;for(let i=0;i<s.length;i++){this.b[w]=s[i]/32768;w=(w+1)%this.n}this.w=w;let have=(this.w-this.r+this.n)%this.n;if(have>48000*2*0.25)this.r=(this.w-Math.round(48000*2*0.08)+this.n)%this.n&~1}}
-process(i,o){const L=o[0][0],R=o[0][1]||o[0][0];let have=(this.w-this.r+this.n)%this.n;for(let k=0;k<L.length;k++){if(have>=2){L[k]=this.b[this.r];R[k]=this.b[(this.r+1)%this.n];this.r=(this.r+2)%this.n;have-=2}else{L[k]=0;R[k]=0}}return true}}registerProcessor('pcm-player',P)`;
+const AA_WORKLET = `class P extends AudioWorkletProcessor{constructor(){super();this.n=48000*2*4;this.b=new Float32Array(this.n);this.w=0;this.r=0;this.have=0;this.on=false;this.target=48000*2*0.12;this.max=48000*2*0.45;this.fade=0;
+this.port.onmessage=(e)=>{const s=new Int16Array(e.data);let w=this.w;const n=this.n;for(let i=0;i<s.length;i++){this.b[w]=s[i]/32768;w++;if(w===n)w=0}this.w=w;this.have+=s.length;
+if(this.have>this.max){const drop=(this.have-this.target)&~1;this.r=(this.r+drop)%n;this.have-=drop}}}
+process(i,o){const L=o[0][0],R=o[0][1]||o[0][0];const N=L.length;
+if(!this.on){if(this.have>=this.target){this.on=true;this.fade=0}else{L.fill(0);R.fill(0);return true}}
+const n=this.n;for(let k=0;k<N;k++){if(this.have>=2){let g=1;if(this.fade<256){g=this.fade/256;this.fade++}L[k]=this.b[this.r]*g;R[k]=this.b[this.r+1]*g;this.r+=2;if(this.r>=n)this.r-=n;this.have-=2}else{L[k]=0;R[k]=0;this.on=false}}
+return true}}registerProcessor('pcm-player',P)`;
 desk?.onAppAudio?.((chunk) => {
   if (!AA.node) return;
   let u = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk);
@@ -2340,11 +2347,12 @@ desk?.onAppAudio?.((chunk) => {
   if (!even) return; const out = new Uint8Array(even); out.set(u.subarray(0, even));
   AA.node.port.postMessage(out.buffer, [out.buffer]);
 });
+desk?.setShareAudioMode?.(prefs.shareAudioMode || 'smart');
 desk?.onAppAudioEnded?.(() => { if (AA.node && V.screen) toast('Screen share sound stopped'); });
 async function appAudioTrack() {
   let r; try { r = await desk.startAppAudio(); } catch (e) { r = { ok: false, reason: e.message }; }
   if (!r?.ok) {
-    if (r?.reason && r.reason !== 'no-plan') toast(/0x80070005|denied/i.test(r.reason) ? 'Windows blocked capturing that app’s sound' : 'Couldn’t capture sound for your share (needs Windows 10 version 2004 or newer)', 6000);
+    if (r?.reason && r.reason !== 'no-plan') toast('Couldn’t share sound for that. Try again, or switch Settings → Voice & video → Screen share sound to Classic.', 6000);
     return null;
   }
   try {
@@ -2358,7 +2366,7 @@ async function appAudioTrack() {
     return AA.dest.stream.getAudioTracks()[0];
   } catch (e) { console.warn('app audio', e); desk.stopAppAudio(); return null; }
 }
-function appAudioStop() { if (!AA.node) return; try { desk?.stopAppAudio?.(); } catch {} try { AA.node.disconnect(); } catch {} AA.dest?.stream.getTracks().forEach((t) => t.stop()); AA.node = null; AA.dest = null; AA.carry = null; }
+function appAudioStop() { try { desk?.stopAppAudio?.(); } catch {} if (!AA.node) return; try { AA.node.disconnect(); } catch {} AA.dest?.stream.getTracks().forEach((t) => t.stop()); AA.node = null; AA.dest = null; AA.carry = null; }
 function shareAudioTip() {
   const t = document.createElement('div'); t.className = 'toast tipToast';
   t.innerHTML = `<b>🔇 Friends can see your screen but can't hear it.</b><br>To share sound: stop sharing, share again, pick the <b>Entire screen</b> tab (or a browser tab) and turn on <b>Share system audio</b>. Chrome can't send sound from a single app window.<div style="margin-top:8px;display:flex;gap:8px"><button class="btn sm" data-k="again">Share again</button><button class="btn ghost sm" data-k="ok">Got it</button></div>`;

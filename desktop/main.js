@@ -74,13 +74,16 @@ function setupSession() {
       const choice = await new Promise((res) => { pickWaiters.set(reqId, res); win.webContents.send('screen:pick', { reqId, sources: list }); setTimeout(() => { if (pickWaiters.has(reqId)) { pickWaiters.delete(reqId); res(null); } }, 120000); });
       const src = choice && sources.find((s) => s.id === choice.id);
       if (!src) return callback({});
-      // Sound: use the per-app helper so friends never hear their own voices back.
-      // A window share sends only that app's sound; a screen share sends all PC sound except Huddle.
-      shareAudioPlan = null;
-      if (choice.audio && process.platform === 'win32' && fs.existsSync(appAudioExe())) {
-        shareAudioPlan = src.id.startsWith('window:') ? { mode: 'window', arg: String(src.id.split(':')[1] || '') } : { mode: 'exclude', arg: String(process.pid) };
-        return callback({ video: src });
-      }
+      // Sound: "smart" mode uses the per-app helper so friends never hear their own voices back
+      // (window share = only that app's sound, screen share = everything except Huddle). If the helper
+      // can't start for any reason, fall back to classic system sound so the share always has audio.
+      if (choice.audio && process.platform === 'win32' && shareAudioMode !== 'classic' && fs.existsSync(appAudioExe())) {
+        const plan = src.id.startsWith('window:') ? { mode: 'window', arg: String(src.id.split(':')[1] || '') } : { mode: 'exclude', arg: String(process.pid) };
+        const r = await startHelper(plan);
+        appAudioStatus = r;
+        if (r.ok) return callback({ video: src });
+        console.warn('app audio helper failed, using classic loopback:', r.reason);
+      } else appAudioStatus = null;
       callback(choice.audio && process.platform === 'win32' ? { video: src, audio: 'loopback' } : { video: src });
     } catch (e) { console.error(e); callback({}); }
   }, { useSystemPicker: false });
@@ -216,22 +219,26 @@ ipcMain.handle('voicecmd:set', (_e, on) => {
 });
 
 // ---- app audio for screen share (Windows per-process loopback helper) ----
-let shareAudioPlan = null, appAudioProc = null;
+let appAudioProc = null;
 function appAudioExe() { return app.isPackaged ? path.join(process.resourcesPath, 'app.asar.unpacked', 'bin', 'appaudio.exe') : path.join(__dirname, 'bin', 'appaudio.exe'); }
 function stopAppAudio() { const p = appAudioProc; appAudioProc = null; if (p) { try { p.stdin.end(); } catch {} setTimeout(() => { try { p.kill(); } catch {} }, 500); } }
-ipcMain.handle('appaudio:start', () => new Promise((resolve) => {
-  stopAppAudio();
-  const plan = shareAudioPlan; shareAudioPlan = null;
-  if (!plan) return resolve({ ok: false, reason: 'no-plan' });
-  const { spawn } = require('child_process');
-  let p; try { p = spawn(appAudioExe(), [plan.mode, plan.arg], { windowsHide: true }); } catch (e) { return resolve({ ok: false, reason: e.message }); }
-  appAudioProc = p; let settled = false, errText = '';
-  const done = (r) => { if (!settled) { settled = true; resolve(r); } };
-  p.stdout.on('data', (chunk) => { if (appAudioProc === p) win?.webContents.send('appaudio:data', chunk); });
-  p.stderr.on('data', (d) => { const t = String(d); errText += t; if (/READY/.test(t)) done({ ok: true, mode: plan.mode, rate: 48000, channels: 2 }); if (/ERROR/.test(t)) done({ ok: false, reason: t.trim().split('\n').pop() }); });
-  p.on('exit', (code) => { if (appAudioProc === p) appAudioProc = null; done({ ok: false, reason: (errText.trim().split('\n').pop() || 'exited ' + code) }); win?.webContents.send('appaudio:ended'); });
-  setTimeout(() => done({ ok: false, reason: 'timeout' }), 6000);
-}));
+let appAudioStatus = null, shareAudioMode = 'smart';
+function startHelper(plan) {
+  return new Promise((resolve) => {
+    stopAppAudio();
+    const { spawn } = require('child_process');
+    let p; try { p = spawn(appAudioExe(), [plan.mode, plan.arg], { windowsHide: true }); } catch (e) { return resolve({ ok: false, reason: e.message }); }
+    appAudioProc = p; let settled = false, errText = '';
+    const done = (r) => { if (!settled) { settled = true; if (!r.ok) { try { p.kill(); } catch {} if (appAudioProc === p) appAudioProc = null; } resolve(r); } };
+    p.stdout.on('data', (chunk) => { if (appAudioProc === p) win?.webContents.send('appaudio:data', chunk); });
+    p.stderr.on('data', (d) => { const t = String(d); errText += t; if (/READY/.test(t)) done({ ok: true, mode: plan.mode }); if (/ERROR/.test(t)) done({ ok: false, reason: t.trim().split('\n').pop() }); });
+    p.on('error', (e) => done({ ok: false, reason: e.message }));
+    p.on('exit', (code) => { if (appAudioProc === p) { appAudioProc = null; win?.webContents.send('appaudio:ended'); } done({ ok: false, reason: (errText.trim().split('\n').pop() || 'exited ' + code) }); });
+    setTimeout(() => done({ ok: false, reason: 'timeout' }), 2500);
+  });
+}
+ipcMain.handle('appaudio:start', () => { const r = appAudioStatus; appAudioStatus = null; return r && r.ok && appAudioProc ? r : { ok: false, reason: r ? r.reason : 'no-plan', fellBack: !!r }; });
+ipcMain.on('appaudio:mode', (_e, m) => { shareAudioMode = m === 'classic' ? 'classic' : 'smart'; });
 ipcMain.on('appaudio:stop', () => stopAppAudio());
 
 app.on('will-quit', () => { try { voiceProc?.kill(); } catch {} stopAppAudio();
