@@ -332,24 +332,6 @@ hr.s{border:0;border-top:1px solid var(--line);margin:18px 0}
 
 /* avatar decorations */
 .av{isolation:isolate}
-.av .deco{position:absolute;inset:-4px;border-radius:50%;pointer-events:none;z-index:2}
-[data-avshape=squircle] .av .deco{border-radius:34%}[data-avshape=square] .av .deco{border-radius:12px}
-.deco-neon{box-shadow:0 0 0 2px var(--acc),0 0 10px var(--acc),0 0 18px color-mix(in srgb,var(--acc) 60%,transparent);animation:decoPulse 2s ease-in-out infinite}
-.deco-rainbow{background:conic-gradient(#ff5468,#faa61a,#fee75c,#3ddc97,#00b0f4,#9b59b6,#ff5468);-webkit-mask:radial-gradient(farthest-side,transparent calc(100% - 3px),#000 calc(100% - 3px));mask:radial-gradient(farthest-side,transparent calc(100% - 3px),#000 calc(100% - 3px));animation:spin 3s linear infinite}
-.deco-fire{inset:-6px;background:conic-gradient(from 0deg,#ff3d00,#ffea00,#ff9100,#ff3d00,#ffea00,#ff3d00);-webkit-mask:radial-gradient(farthest-side,transparent calc(100% - 4px),#000 calc(100% - 4px));mask:radial-gradient(farthest-side,transparent calc(100% - 4px),#000 calc(100% - 4px));filter:blur(.6px) drop-shadow(0 0 6px #ff6d00);animation:spin 1.6s linear infinite}
-.deco-frost{box-shadow:0 0 0 2px #bfe9ff,0 0 12px #7dd3fc,inset 0 0 8px #e0f7ff;animation:decoPulse 3s ease-in-out infinite}
-.deco-sparkle::before,.deco-sparkle::after{content:"✦";position:absolute;color:#fee75c;font-size:12px;text-shadow:0 0 6px #fee75c;animation:twinkle 1.6s ease-in-out infinite}
-.deco-sparkle::before{top:-6px;right:-2px}.deco-sparkle::after{bottom:-4px;left:-4px;font-size:9px;animation-delay:.8s}
-.deco-sparkle{box-shadow:0 0 0 2px #fee75c88}
-.deco-orbit{border:2px dashed color-mix(in srgb,var(--acc) 70%,transparent);animation:spin 6s linear infinite}
-.deco-orbit::after{content:"";position:absolute;top:-4px;left:50%;width:7px;height:7px;margin-left:-3.5px;border-radius:50%;background:var(--acc);box-shadow:0 0 8px var(--acc)}
-.deco-glitch{box-shadow:2px 0 0 2px #ff2bd6,-2px 0 0 2px #00e5ff;animation:glitch 1.8s steps(2) infinite}
-.deco-crown::after{content:"👑";position:absolute;top:-55%;left:50%;transform:translateX(-50%) rotate(-12deg);font-size:min(16px,60%);filter:drop-shadow(0 2px 2px #0008)}
-.deco-crown{box-shadow:0 0 0 2px #f5c542}
-.deco-hearts::before,.deco-hearts::after{content:"💖";position:absolute;font-size:11px;animation:floatUp 2.4s ease-in infinite}
-.deco-hearts::before{right:-6px;bottom:0}.deco-hearts::after{left:-6px;bottom:4px;animation-delay:1.2s;content:"💕"}
-.deco-halo::after{content:"";position:absolute;top:-28%;left:20%;right:20%;height:18%;border-radius:50%;border:2px solid #fff6b0;box-shadow:0 0 8px #fff6b0;animation:bob 2.4s ease-in-out infinite}
-.deco-pulse{box-shadow:0 0 0 0 var(--acc);animation:ringPulse 1.8s ease-out infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
 @keyframes decoPulse{50%{filter:brightness(1.35)}}
 @keyframes twinkle{0%,100%{opacity:.2;transform:scale(.6)}50%{opacity:1;transform:scale(1.15)}}
@@ -357,10 +339,6 @@ hr.s{border:0;border-top:1px solid var(--line);margin:18px 0}
 @keyframes floatUp{0%{transform:translateY(0) scale(.6);opacity:0}20%{opacity:1}100%{transform:translateY(-24px) scale(1);opacity:0}}
 @keyframes bob{50%{transform:translateY(-3px)}}
 @keyframes ringPulse{0%{box-shadow:0 0 0 0 color-mix(in srgb,var(--acc) 70%,transparent)}100%{box-shadow:0 0 0 10px transparent}}
-.decos{display:grid;grid-template-columns:repeat(auto-fill,minmax(84px,1fr));gap:8px}
-.decoOpt{display:flex;flex-direction:column;align-items:center;gap:8px;padding:12px 6px 8px;border-radius:12px;background:var(--bg2);border:2px solid transparent;font-size:12px;color:var(--ink2)}
-.decoOpt .av{width:40px;height:40px}
-.decoOpt.on,.decoOpt:hover{border-color:var(--acc)}
 
 /* group avatars */
 .gav{background:transparent!important;overflow:visible}
@@ -551,19 +529,8 @@ hr.s{border:0;border-top:1px solid var(--line);margin:18px 0}
 .lookBtn i{font-style:normal;font-size:22px}.lookBtn b{font-size:13px}
 .lookBtn:hover,.lookBtn.on{border-color:var(--lc);box-shadow:0 0 12px color-mix(in srgb,var(--lc) 60%,transparent)}
 @media(max-width:560px){.looks{grid-template-columns:repeat(2,minmax(0,1fr))}}
-.deco-petals{box-shadow:0 0 0 2px #ffb7d5}
-.deco-petals::before,.deco-petals::after{content:"🌸";position:absolute;font-size:11px;animation:petalFall 3.2s linear infinite}
-.deco-petals::before{top:-8px;left:-4px}.deco-petals::after{top:-6px;right:-6px;animation-delay:1.6s;font-size:9px}
 @keyframes petalFall{0%{transform:translate(0,0) rotate(0);opacity:0}15%{opacity:1}100%{transform:translate(6px,34px) rotate(200deg);opacity:0}}
-.deco-ink{box-shadow:0 0 0 2px #7b55d9,0 0 10px #5b3cb0}
-.deco-ink::after{content:"🪶";position:absolute;right:-9px;top:-9px;font-size:13px;transform:rotate(18deg);animation:quill 2.6s ease-in-out infinite}
 @keyframes quill{50%{transform:rotate(-8deg) translateY(-2px)}}
-.deco-cupcake{box-shadow:0 0 0 2px #ff8fc4}
-.deco-cupcake::after{content:"🧁";position:absolute;bottom:-6px;right:-8px;font-size:13px;animation:bob 1.8s ease-in-out infinite}
-.deco-cupcake::before{content:"✦";position:absolute;top:-6px;left:0;color:#ff8fc4;font-size:10px;animation:twinkle 1.4s ease-in-out infinite}
-.deco-raincloud{box-shadow:0 0 0 2px #8fd3ff}
-.deco-raincloud::after{content:"☁️";position:absolute;top:-62%;left:50%;transform:translateX(-50%);font-size:min(15px,60%);animation:bob 3s ease-in-out infinite}
-.deco-raincloud::before{content:"☀";position:absolute;bottom:-6px;left:-6px;font-size:11px;color:#ffd84d;animation:twinkle 2s ease-in-out infinite}
 
 /* resizable layout */
 #app{grid-template-columns:72px var(--sideW,248px) minmax(0,1fr) auto}
@@ -598,3 +565,87 @@ hr.s{border:0;border-top:1px solid var(--line);margin:18px 0}
 .keyNote a{color:var(--acc);font-weight:700}
 .updBanner{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);z-index:75;display:flex;align-items:center;gap:12px;max-width:min(640px,calc(100vw - 24px));background:var(--bg3);border:1px solid color-mix(in srgb,var(--acc) 50%,var(--line));box-shadow:0 12px 40px #000a,0 0 0 4px color-mix(in srgb,var(--acc) 12%,transparent);border-radius:14px;padding:10px 10px 10px 16px;font-size:14px;animation:popIn .25s ease-out}
 .updBanner span{flex:1}
+
+
+/* ===================== avatar borders (shape-aware) ===================== */
+:root{--decoR:50%}
+[data-avshape=squircle]{--decoR:34%}
+[data-avshape=square]{--decoR:12px}
+@property --ang{syntax:'<angle>';inherits:false;initial-value:0deg}
+@keyframes angSpin{to{--ang:360deg}}
+.av{isolation:isolate}
+.av .deco{position:absolute;inset:-4px;border-radius:var(--decoR);pointer-events:none;z-index:2}
+/* gradient rings: the colors flow around the border, the shape never rotates */
+.deco-rainbow,.deco-fire,.deco-aurora,.deco-gold,.deco-candy,.deco-galaxy,.deco-toxic{padding:3px;-webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0);animation:angSpin 3s linear infinite}
+.deco-rainbow{background:conic-gradient(from var(--ang),#ff5468,#faa61a,#fee75c,#3ddc97,#00b0f4,#9b59b6,#ff5468)}
+.deco-fire{inset:-5px;padding:4px;background:conic-gradient(from var(--ang),#ff3d00,#ffea00,#ff9100,#ff3d00,#ffea00,#ff6d00,#ff3d00);filter:drop-shadow(0 0 5px #ff6d00);animation-duration:1.4s}
+.deco-aurora{background:conic-gradient(from var(--ang),#00ffa3,#00c2ff,#7a5cff,#ff4ecd,#00ffa3);filter:drop-shadow(0 0 6px #00c2ff99);animation-duration:4s}
+.deco-gold{background:conic-gradient(from var(--ang),#8a6a12,#f5c542,#fff3b0,#f5c542,#8a6a12,#d4a017,#fff3b0,#8a6a12);animation-duration:2.6s}
+.deco-candy{background:repeating-conic-gradient(from var(--ang),#ff6fae 0 18deg,#ffffff 18deg 36deg);animation-duration:5s}
+.deco-galaxy{background:conic-gradient(from var(--ang),#1b0a3c,#5b2bd9,#00c2ff,#ff4ecd,#1b0a3c);filter:drop-shadow(0 0 6px #5b2bd9aa);animation-duration:5s}
+.deco-toxic{background:conic-gradient(from var(--ang),#39ff14,#0b3d0b,#a6ff00,#0b3d0b,#39ff14);filter:drop-shadow(0 0 7px #39ff14aa);animation-duration:2.2s}
+/* glow / outline rings (box-shadow follows any shape) */
+.deco-neon{box-shadow:0 0 0 2px var(--acc),0 0 10px var(--acc),0 0 18px color-mix(in srgb,var(--acc) 60%,transparent);animation:decoPulse 2s ease-in-out infinite}
+.deco-frost{box-shadow:0 0 0 2px #bfe9ff,0 0 12px #7dd3fc,inset 0 0 8px #e0f7ff;animation:decoPulse 3s ease-in-out infinite}
+.deco-pulse{animation:ringPulse 1.8s ease-out infinite}
+.deco-glitch{box-shadow:2px 0 0 2px #ff2bd6,-2px 0 0 2px #00e5ff;animation:glitch 1.8s steps(2) infinite}
+.deco-lightning{box-shadow:0 0 0 2px #8fd3ff,0 0 12px #3fa9ff;animation:zap 2.4s steps(1) infinite}
+.deco-lightning::after{content:"⚡";position:absolute;top:-9px;right:-7px;font-size:13px;filter:drop-shadow(0 0 4px #ffe14d);animation:zapIcon 2.4s steps(1) infinite}
+@keyframes zap{0%,100%{box-shadow:0 0 0 2px #8fd3ff,0 0 10px #3fa9ff}8%{box-shadow:0 0 0 3px #fff,0 0 22px #9fd8ff,0 0 40px #3fa9ff}12%{box-shadow:0 0 0 2px #8fd3ff,0 0 10px #3fa9ff}16%{box-shadow:0 0 0 3px #fff,0 0 26px #9fd8ff}}
+@keyframes zapIcon{0%,100%{opacity:.7}8%,16%{opacity:1;transform:scale(1.25)}}
+.deco-pixel{box-shadow:0 0 0 2px #000,0 0 0 4px #3ddc97,0 0 0 6px #000;border-radius:0!important;animation:pixelBlink 1.2s steps(2) infinite}
+@keyframes pixelBlink{50%{box-shadow:0 0 0 2px #000,0 0 0 4px #fee75c,0 0 0 6px #000}}
+/* orbit: a dot that travels along the real edge of the avatar */
+.deco-orbit{border:2px dashed color-mix(in srgb,var(--acc) 70%,transparent)}
+.deco-orbit::after{content:"";position:absolute;width:7px;height:7px;border-radius:50%;background:var(--acc);box-shadow:0 0 8px var(--acc);offset-path:inset(-2px round var(--decoR));offset-rotate:0deg;animation:orbitMove 3s linear infinite}
+@keyframes orbitMove{from{offset-distance:0%}to{offset-distance:100%}}
+.deco-stars{box-shadow:0 0 0 2px #fee75c88}
+.deco-stars::after{content:"";position:absolute;width:9px;height:9px;background:#fee75c;clip-path:polygon(50% 0,61% 35%,98% 35%,68% 57%,79% 91%,50% 70%,21% 91%,32% 57%,2% 35%,39% 35%);filter:drop-shadow(0 0 4px #fee75c);offset-path:inset(-3px round var(--decoR));offset-rotate:0deg;animation:orbitMove 4s linear infinite}
+/* sparkles / emoji extras */
+.deco-sparkle{box-shadow:0 0 0 2px #fee75c88}
+.deco-sparkle::before,.deco-sparkle::after{content:"✦";position:absolute;color:#fee75c;font-size:12px;text-shadow:0 0 6px #fee75c;animation:twinkle 1.6s ease-in-out infinite}
+.deco-sparkle::before{top:-6px;right:-2px}.deco-sparkle::after{bottom:-4px;left:-4px;font-size:9px;animation-delay:.8s}
+.deco-crown{box-shadow:0 0 0 2px #f5c542}
+.deco-crown::after{content:"👑";position:absolute;top:-55%;left:50%;transform:translateX(-50%) rotate(-12deg);font-size:min(16px,60%);filter:drop-shadow(0 2px 2px #0008)}
+.deco-hearts::before,.deco-hearts::after{content:"💖";position:absolute;font-size:11px;animation:floatUp 2.4s ease-in infinite}
+.deco-hearts::before{right:-6px;bottom:0}.deco-hearts::after{left:-6px;bottom:4px;animation-delay:1.2s;content:"💕"}
+.deco-halo::after{content:"";position:absolute;top:-28%;left:20%;right:20%;height:18%;border-radius:50%;border:2px solid #fff6b0;box-shadow:0 0 8px #fff6b0;animation:bob 2.4s ease-in-out infinite}
+.deco-petals{box-shadow:0 0 0 2px #ffb7d5}
+.deco-petals::before,.deco-petals::after{content:"🌸";position:absolute;font-size:11px;animation:petalFall 3.2s linear infinite}
+.deco-petals::before{top:-8px;left:-4px}.deco-petals::after{top:-6px;right:-6px;animation-delay:1.6s;font-size:9px}
+.deco-ink{box-shadow:0 0 0 2px #7b55d9,0 0 10px #5b3cb0}
+.deco-ink::after{content:"🪶";position:absolute;right:-9px;top:-9px;font-size:13px;transform:rotate(18deg);animation:quill 2.6s ease-in-out infinite}
+.deco-cupcake{box-shadow:0 0 0 2px #ff8fc4}
+.deco-cupcake::after{content:"🧁";position:absolute;bottom:-6px;right:-8px;font-size:13px;animation:bob 1.8s ease-in-out infinite}
+.deco-cupcake::before{content:"✦";position:absolute;top:-6px;left:0;color:#ff8fc4;font-size:10px;animation:twinkle 1.4s ease-in-out infinite}
+.deco-raincloud{box-shadow:0 0 0 2px #8fd3ff}
+.deco-raincloud::after{content:"☁️";position:absolute;top:-62%;left:50%;transform:translateX(-50%);font-size:min(15px,60%);animation:bob 3s ease-in-out infinite}
+.deco-raincloud::before{content:"☀";position:absolute;bottom:-6px;left:-6px;font-size:11px;color:#ffd84d;animation:twinkle 2s ease-in-out infinite}
+.deco-bubbles{box-shadow:0 0 0 2px #9fe7ff88}
+.deco-bubbles::before,.deco-bubbles::after{content:"🫧";position:absolute;font-size:11px;animation:floatUp 2.8s ease-in infinite}
+.deco-bubbles::before{left:-6px;bottom:0}.deco-bubbles::after{right:-6px;bottom:6px;animation-delay:1.4s;font-size:9px}
+.deco-snowfall{box-shadow:0 0 0 2px #e6f6ff}
+.deco-snowfall::before,.deco-snowfall::after{content:"❄";position:absolute;color:#fff;font-size:10px;text-shadow:0 0 4px #9fe7ff;animation:petalFall 3.4s linear infinite}
+.deco-snowfall::before{top:-8px;left:2px}.deco-snowfall::after{top:-6px;right:0;animation-delay:1.7s;font-size:8px}
+.deco-ghost::after{content:"👻";position:absolute;right:-10px;top:-8px;font-size:13px;animation:ghostFloat 3s ease-in-out infinite}
+.deco-ghost{box-shadow:0 0 0 2px #ffffff55,0 0 12px #ffffff33}
+@keyframes ghostFloat{0%,100%{transform:translate(0,0);opacity:.9}50%{transform:translate(-3px,-5px);opacity:.55}}
+.deco-headphones::after{content:"🎧";position:absolute;top:-48%;left:50%;transform:translateX(-50%);font-size:min(17px,70%)}
+.deco-headphones{box-shadow:0 0 0 2px #3ddc9788}
+/* ears & horns */
+.deco-catears::before,.deco-catears::after,.deco-horns::before,.deco-horns::after{content:"";position:absolute;top:-22%;width:30%;height:34%;clip-path:polygon(50% 0,100% 100%,0 100%)}
+.deco-catears::before{left:6%;transform:rotate(-18deg);background:linear-gradient(#ffb3d1,#ff7eb6)}
+.deco-catears::after{right:6%;transform:rotate(18deg);background:linear-gradient(#ffb3d1,#ff7eb6)}
+.deco-horns::before{left:8%;transform:rotate(-22deg);background:linear-gradient(#ff2a2a,#7a0000);filter:drop-shadow(0 0 3px #ff2a2a)}
+.deco-horns::after{right:8%;transform:rotate(22deg);background:linear-gradient(#ff2a2a,#7a0000);filter:drop-shadow(0 0 3px #ff2a2a)}
+.deco-horns{box-shadow:0 0 0 2px #ff2a2a,0 0 10px #ff2a2a88}
+/* picker */
+.decos{display:grid;grid-template-columns:repeat(auto-fill,minmax(84px,1fr));gap:8px;max-height:320px;overflow-y:auto;padding:6px 4px 4px}
+.decoOpt{display:flex;flex-direction:column;align-items:center;gap:8px;padding:14px 6px 8px;border-radius:12px;background:var(--bg2);border:2px solid transparent;font-size:12px;color:var(--ink2);overflow:visible}
+.decoOpt .av{width:40px;height:40px}
+.decoOpt.on,.decoOpt:hover{border-color:var(--acc)}
+.deco-crown::after{font-size:15px;top:-15px}
+.deco-raincloud::after{font-size:15px;top:-16px}
+.deco-headphones::after{font-size:16px;top:-15px}
+.msg .av .deco-crown::after,.msg .av .deco-headphones::after,.msg .av .deco-raincloud::after{font-size:14px}
+.pcard .av .deco-crown::after,.pcard .av .deco-headphones::after,.pcard .av .deco-raincloud::after{font-size:26px;top:-26px}
