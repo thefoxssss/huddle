@@ -196,7 +196,7 @@ export class Hub extends DurableObject {
     if (!a.voice) return;
     const v = a.voice; a.voice = null; ws.serializeAttachment(a);
     if (!this.socks().some((s) => s.ws !== ws && s.a.voice?.channelId === v.channelId)) this.run('DELETE FROM watch WHERE channel_id=?', v.channelId);
-    for (const s of this.socks()) if (s.ws !== ws && s.a.voice?.channelId === v.channelId) this.send(s.ws, 'voice:peer-left', { socketId: a.sid });
+    for (const s of this.socks()) if (s.ws !== ws && s.a.voice?.channelId === v.channelId) this.send(s.ws, 'voice:peer-left', { socketId: a.sid, vkey: v.vkey || null, dropped: !!a.dropping });
     if (v.guildId) this.pushVoice(v.guildId); else this.callUpdate(v.channelId);
   }
 
@@ -504,6 +504,7 @@ export class Hub extends DurableObject {
   async webSocketError(ws) { this.gone(ws); }
   gone(ws) {
     const a = ws.deserializeAttachment(); if (!a?.uid || a.gone) return;
+    if (a.voice) { a.dropping = true; ws.serializeAttachment(a); }
     this.leaveVoice(ws);
     a.gone = true; a.voice = null; ws.serializeAttachment(a);
     if (!this.socks().some((s) => s.ws !== ws && s.a.uid === a.uid && !s.a.gone)) {
@@ -751,12 +752,16 @@ export class Hub extends DurableObject {
         if (!c || !['voice', 'dm', 'group'].includes(c.kind)) fail('Can\'t join that');
         this.checkTimeout(me, c.guild_id);
         this.leaveVoice(ws);
-        const peers = this.socks().filter((s) => s.ws !== ws && s.a.voice?.channelId === c.id).map((s) => ({ socketId: s.a.sid, userId: s.a.uid }));
+        const peers = this.socks().filter((s) => s.ws !== ws && s.a.voice?.channelId === c.id).map((s) => ({ socketId: s.a.sid, userId: s.a.uid, vkey: s.a.voice.vkey || null }));
         const cur = ws.deserializeAttachment();
-        cur.voice = { channelId: c.id, guildId: c.guild_id || null };
+        const vkey = clean(d.vkey, 40) || null;
+        // same call session coming back after a dropped connection: replace any stale copy of it
+        if (vkey) for (const s of this.socks()) if (s.ws !== ws && s.a.uid === me && s.a.voice?.vkey === vkey) { s.a.voice = null; s.ws.serializeAttachment(s.a); }
+        cur.voice = { channelId: c.id, guildId: c.guild_id || null, vkey, ...(d.state && typeof d.state === 'object' ? { muted: !!d.state.muted, deafened: !!d.state.deafened } : {}) };
         ws.serializeAttachment(cur);
-        for (const s of this.socks()) if (s.ws !== ws && s.a.voice?.channelId === c.id) this.send(s.ws, 'voice:peer-joined', { socketId: cur.sid, userId: me });
+        for (const s of this.socks()) if (s.ws !== ws && s.a.voice?.channelId === c.id) this.send(s.ws, 'voice:peer-joined', { socketId: cur.sid, userId: me, vkey, resumed: !!d.resume });
         if (c.guild_id) this.pushVoice(c.guild_id);
+        else if (d.resume) this.callUpdate(c.id);
         else {
           const others = this.all('SELECT user_id FROM dm_members WHERE channel_id=? AND user_id<>?', c.id, me).map((r) => r.user_id);
           this.toUsers(others, 'call:ring', { channelId: c.id, from: me });
@@ -780,7 +785,7 @@ export class Hub extends DurableObject {
         if (!cur.voice) return;
         const target = this.socks().find((s) => s.a.sid === d.to);
         if (!target || target.a.voice?.channelId !== cur.voice.channelId) return;
-        this.send(target.ws, 'voice:signal', { from: cur.sid, userId: me, data: d.data });
+        this.send(target.ws, 'voice:signal', { from: cur.sid, userId: me, vkey: cur.voice.vkey || null, data: d.data });
         return;
       }
       case 'settings:save': {

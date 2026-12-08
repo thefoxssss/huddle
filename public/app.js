@@ -236,7 +236,7 @@ function applyLook() {
 let syncT = 0;
 function syncSettings() {
   clearTimeout(syncT);
-  syncT = setTimeout(() => { if (socket?.connected) api('settings:save', { settings: { look: LOOK, prefs: { notifyAll: prefs.notifyAll, sounds: prefs.sounds, noise: prefs.noise, outVol: prefs.outVol, sbVol: prefs.sbVol, notifSound: prefs.notifSound, notifVol: prefs.notifVol, shareQ: prefs.shareQ, camQ: prefs.camQ, shareAudio: prefs.shareAudio, keys: prefs.keys, pttOnly: prefs.pttOnly, showGame: prefs.showGame, clipAlways: prefs.clipAlways, groupClips: prefs.groupClips, voiceClip: prefs.voiceClip, upMbps: prefs.upMbps, shareAudioMode: prefs.shareAudioMode } } }); }, 800);
+  syncT = setTimeout(() => { if (socket?.connected) api('settings:save', { settings: { look: LOOK, prefs: { notifyAll: prefs.notifyAll, sounds: prefs.sounds, noise: prefs.noise, outVol: prefs.outVol, sbVol: prefs.sbVol, notifSound: prefs.notifSound, notifVol: prefs.notifVol, shareQ: prefs.shareQ, camQ: prefs.camQ, shareAudio: prefs.shareAudio, keys: prefs.keys, pttOnly: prefs.pttOnly, showGame: prefs.showGame, clipAlways: prefs.clipAlways, groupClips: prefs.groupClips, voiceClip: prefs.voiceClip, upMbps: prefs.upMbps, shareAudioMode: prefs.shareAudioMode, clipWatched: prefs.clipWatched } } }); }, 800);
 }
 function saveLook() { LS.set('huddle_look', LOOK); applyLook(); applySizes(); syncSettings(); }
 applyLook();
@@ -1042,8 +1042,13 @@ function bindSocket() {
     if (!S || V.channelId === channelId) return;
     ringToast(channelId, from);
   });
-  socket.on('voice:peer-joined', ({ socketId, userId }) => { if (V.channelId) { createPeer(socketId, userId); sfx.join(); setTimeout(pushState, 600); } });
-  socket.on('voice:peer-left', ({ socketId }) => { closePeer(socketId); sfx.leave(); renderStage(); });
+  socket.on('voice:peer-joined', ({ socketId, userId, vkey, resumed }) => { if (!V.channelId) return; const had = vkey && [...V.peers.values()].some((p) => p.vkey === vkey); adoptPeer(socketId, userId, vkey); if (!had && !resumed) sfx.join(); setTimeout(pushState, 600); });
+  socket.on('voice:peer-left', ({ socketId, dropped }) => {
+    const p = V.peers.get(socketId); if (!p) return;
+    // their server link dropped: keep the direct connection for a bit in case they come right back
+    if (dropped && p.pc.connectionState === 'connected') { clearTimeout(p.leaveT); p.leaveT = setTimeout(() => { if (V.peers.get(p.sid) === p) { closePeer(p.sid); sfx.leave(); renderStage(); } }, 15000); return; }
+    closePeer(socketId); sfx.leave(); renderStage();
+  });
   socket.on('voice:peer-state', (st) => { const p = V.peers.get(st.socketId); if (p) p.state = st; renderStage(); });
   socket.on('voice:signal', onSignal);
 }
@@ -1713,8 +1718,9 @@ async function settingsModal(tab = settingsTab) {
       <hr class="s"><button class="btn ghost" data-a="testNotif">Send a test notification</button>`;
   } else if (tab === 'app') {
     const clipKey = prefs.keys.clip || 'not set';
-    const extra = `<hr class="s"><h4 class="tabTitle">${I.film} Clips</h4><p class="muted" style="margin-top:-4px">Press <span class="keyCap sm">${esc(clipKey)}</span> to save the last 30 seconds, including call audio. Huddle records any screen share you're in: yours, or one you're watching. Change the key in Keybinds.</p>
+    const extra = `<hr class="s"><h4 class="tabTitle">${I.film} Clips</h4><p class="muted" style="margin-top:-4px">Press <span class="keyCap sm">${esc(clipKey)}</span> to save the last 30 seconds of your screen share, including call audio. Change the key in Keybinds.</p>
       ${desk?.clipScreenId ? `<label class="check"><input type="checkbox" id="apClip" ${prefs.clipAlways ? 'checked' : ''}> Always record my screen for clips, even when I'm not sharing (like Medal). Uses some CPU.</label>` : '<p class="muted">The desktop app can also record your screen when you’re not sharing.</p>'}
+      <label class="check"><input type="checkbox" id="apClipWatch" ${prefs.clipWatched ? 'checked' : ''}> Also keep a clip buffer of screens I'm watching (uses extra CPU, can make audio choppy on slower PCs)</label>
       <hr class="s"><h4 class="tabTitle">${I.film} Group clips</h4><p class="muted" style="margin-top:-4px">Say <b>“Huddle, clip it”</b>, press <span class="keyCap sm">${esc(prefs.keys.gclip || 'not set')}</span> or tap the 🎬 ALL button in a call, and everyone’s view gets saved together.</p>
       ${desk?.clipScreenId ? `<label class="check"><input type="checkbox" id="apGroup" ${prefs.groupClips ? 'checked' : ''}> Add my view to group clips (records my screen on my PC during calls; only uploaded when someone clips)</label>` : '<p class="muted">In the browser, your view is only included while you’re sharing your screen. The desktop app can include it automatically.</p>'}
       <label class="check"><input type="checkbox" id="apVoice" ${prefs.voiceClip !== false ? 'checked' : ''}> Listen for “Huddle, clip it” during calls${desk?.setVoiceCmd ? ' (uses Windows’ offline speech recognition)' : ' (uses your browser’s speech recognition)'}</label>
@@ -1731,6 +1737,7 @@ async function settingsModal(tab = settingsTab) {
   if (tab === 'look') bindLookTab(w);
   if (tab === 'app') {
     const c = $('#apClip', w); if (c) c.onchange = (e) => { prefs.clipAlways = e.target.checked; savePrefs(); syncSettings?.(); clipTick(); toast(e.target.checked ? `Clips on: press ${prefs.keys.clip || 'your clip key'} any time` : 'Always-on clips off'); };
+    const cw = $('#apClipWatch', w); if (cw) cw.onchange = (e) => { prefs.clipWatched = e.target.checked; savePrefs(); clipTick(); };
     const gg = $('#apGroup', w); if (gg) gg.onchange = (e) => { prefs.groupClips = e.target.checked; savePrefs(); clipTick(); };
     const vv = $('#apVoice', w); if (vv) vv.onchange = (e) => { prefs.voiceClip = e.target.checked; savePrefs(); voiceCmdSync(); };
     const g = $('#apGame', w); if (g) g.onchange = (e) => { prefs.showGame = e.target.checked; savePrefs(); syncSettings?.(); pushActivity(); };
@@ -2054,25 +2061,42 @@ async function joinVoice(channelId) {
   V.mic = await getMic();
   if (!V.mic) toast('No microphone access — you\'re joining muted. Allow mic access to talk.', 5000);
   else V.mic.getAudioTracks().forEach((t) => { t.enabled = micShouldBeOn(); });
-  const r = await call('voice:join', { channelId });
+  V.vkey = Math.random().toString(36).slice(2) + Date.now().toString(36);
+  const r = await call('voice:join', { channelId, vkey: V.vkey });
   if (r.error) { V.mic?.getTracks().forEach((t) => t.stop()); V.mic = null; return; }
   V.channelId = channelId; V.guildId = c.guildId || null;
   stopRing(channelId);
   if (V.mic) meter(S.me.id, V.mic);
-  for (const p of r.peers || []) createPeer(p.socketId, p.userId);
+  for (const p of r.peers || []) createPeer(p.socketId, p.userId, p.vkey);
   W.state = r.watch || null; W.recvAt = Date.now(); setTimeout(groupClipIntro, 1200);
   sfx.join(); pushState(); startMeterLoop();
   renderSide(); if (S.view.channelId === channelId) renderMain();
 }
+// Our link to the server dropped and came back. Voice goes directly between PCs, so keep those connections
+// running and just tell the server we're back with the same call session (no audio cut).
 async function rejoinVoice() {
-  const ch = V.channelId; for (const sid of [...V.peers.keys()]) closePeer(sid);
-  const r = await api('voice:join', { channelId: ch });
+  const ch = V.channelId;
+  for (const p of V.peers.values()) p.unconfirmed = true;
+  const r = await api('voice:join', { channelId: ch, vkey: V.vkey, resume: true, state: { muted: V.muted, deafened: V.deafened } });
   if (r.error) return leaveVoice();
-  for (const p of r.peers || []) createPeer(p.socketId, p.userId);
-  pushState();
+  for (const x of r.peers || []) adoptPeer(x.socketId, x.userId, x.vkey);
+  setTimeout(() => { for (const p of [...V.peers.values()]) if (p.unconfirmed) closePeer(p.sid); renderStage(); }, 15000);
+  pushState(); renderStage();
+}
+// A friend's (new) socket id for a call session we may already be connected to: keep the connection, just re-label it
+function adoptPeer(sid, uid, vkey) {
+  if (V.peers.has(sid)) { const p = V.peers.get(sid); p.unconfirmed = false; clearTimeout(p.leaveT); if (vkey) p.vkey = vkey; return p; }
+  const old = vkey && [...V.peers.values()].find((p) => p.vkey === vkey && p.uid === uid);
+  if (old && old.pc.connectionState !== 'closed' && old.pc.connectionState !== 'failed') {
+    clearTimeout(old.leaveT); old.unconfirmed = false;
+    V.peers.delete(old.sid); for (const k of old.meterKeys) { const m = V.meters.get(k); if (m) { V.meters.delete(k); V.meters.set(k, m); } }
+    old.sid = sid; V.peers.set(sid, old); renderStage(); return old;
+  }
+  if (old) closePeer(old.sid);
+  return createPeer(sid, uid, vkey);
 }
 function leaveVoice(silent) {
-  stopSounds(); if (W.state) { W.state = null; renderWatch(); }
+  V.vkey = null; stopSounds(); if (W.state) { W.state = null; renderWatch(); }
   if (!V.channelId) return;
   api('voice:leave');
   for (const sid of [...V.peers.keys()]) closePeer(sid);
@@ -2084,7 +2108,7 @@ function leaveVoice(silent) {
   renderSide(); if (S?.view.channelId === was) renderMain();
 }
 function localStreams() { return [V.mic, V.camStream, V.screenStream].filter(Boolean); }
-function createPeer(sid, uid) {
+function createPeer(sid, uid, vkey) {
   if (V.peers.has(sid)) return V.peers.get(sid);
   const pc = new RTCPeerConnection({ iceServers: CONFIG.iceServers });
   const p = { sid, uid, pc, polite: socket.id < sid, makingOffer: false, ignoreOffer: false, streams: new Map(), audio: new Map(), senders: new Map(), meterKeys: [] };
@@ -2113,7 +2137,7 @@ function createPeer(sid, uid) {
     st.onremovetrack = () => renderStage();
     renderStage();
   };
-  p.born = Date.now(); p.fails = 0;
+  p.born = Date.now(); p.fails = 0; p.vkey = vkey || null;
   pc.onconnectionstatechange = () => {
     const st = pc.connectionState; clearTimeout(p.discT);
     if (st === 'disconnected') p.discT = setTimeout(() => { if (V.peers.get(sid) === p && pc.connectionState !== 'connected') { p.fails++; pc.restartIce?.(); } }, 2500);
@@ -2130,7 +2154,7 @@ function resetPeer(p, why) {
   if (!V.channelId || V.peers.get(p.sid) !== p) return;
   if (Date.now() - (p.resetAt || 0) < 8000) return;
   console.warn('voice: rebuilding connection to', p.uid, why);
-  sig(p.sid, { reset: true }); const { sid, uid } = p; closePeer(sid); const np = createPeer(sid, uid); np.resetAt = Date.now();
+  sig(p.sid, { reset: true }); const { sid, uid, vkey } = p; closePeer(sid); const np = createPeer(sid, uid, vkey); np.resetAt = Date.now();
 }
 // Every 4s: check that audio is really arriving from each friend; if it stopped, fix the connection
 setInterval(async () => {
@@ -2161,10 +2185,10 @@ function closePeer(sid) {
   for (const k of p.meterKeys) V.meters.delete(k);
   V.peers.delete(sid);
 }
-async function onSignal({ from, userId, data }) {
+async function onSignal({ from, userId, vkey, data }) {
   if (!V.channelId) return;
-  if (data.reset) { const cur = V.peers.get(from); if (cur && Date.now() - (cur.resetAt || 0) < 3000) return; closePeer(from); const np = createPeer(from, userId); np.resetAt = Date.now(); return; }
-  const p = V.peers.get(from) || createPeer(from, userId);
+  if (data.reset) { const cur = V.peers.get(from) || (vkey && [...V.peers.values()].find((x) => x.vkey === vkey)); if (cur && Date.now() - (cur.resetAt || 0) < 3000) return; if (cur) closePeer(cur.sid); const np = createPeer(from, userId, vkey); np.resetAt = Date.now(); return; }
+  const p = V.peers.get(from) || adoptPeer(from, userId, vkey);
   const pc = p.pc;
   try {
     if (data.description) {
@@ -2181,11 +2205,12 @@ async function onSignal({ from, userId, data }) {
 const SHARE_Q = { '720p30': { w: 1280, h: 720, fps: 30, br: 2500000, label: '720p · 30fps' }, '1080p30': { w: 1920, h: 1080, fps: 30, br: 4500000, label: '1080p · 30fps' }, '1080p60': { w: 1920, h: 1080, fps: 60, br: 7000000, label: '1080p · 60fps (HD)' }, '1440p60': { w: 2560, h: 1440, fps: 60, br: 10000000, label: '1440p · 60fps (Source)' } };
 const CAM_Q = { '480p': { w: 854, h: 480, br: 1200000, label: '480p (saves data)' }, '720p': { w: 1280, h: 720, br: 2500000, label: '720p HD' }, '1080p': { w: 1920, h: 1080, br: 4500000, label: '1080p Full HD' } };
 function preferCodecs(pc, sender) {
-  // VP9 looks much sharper than VP8 at the same bandwidth; fall back gracefully
+  // H.264 runs on the graphics card on almost every PC, so it's far lighter than VP9/AV1 (which are CPU-only and
+  // get encoded once per friend in a call). Prefer it, then VP8, and only then the heavy codecs.
   try {
     const tr = pc.getTransceivers().find((t) => t.sender === sender); if (!tr?.setCodecPreferences) return;
     const caps = RTCRtpReceiver.getCapabilities?.('video')?.codecs || []; if (!caps.length) return;
-    const rank = (c) => /vp9/i.test(c.mimeType) ? 0 : /av1/i.test(c.mimeType) ? 1 : /h264/i.test(c.mimeType) ? 2 : /vp8/i.test(c.mimeType) ? 3 : 4;
+    const rank = (c) => /h264/i.test(c.mimeType) ? (/packetization-mode=1/.test(c.sdpFmtpLine || '') ? 0 : 1) : /vp8/i.test(c.mimeType) ? 2 : /vp9/i.test(c.mimeType) ? 3 : /av1/i.test(c.mimeType) ? 4 : 5;
     tr.setCodecPreferences([...caps].sort((a, b) => rank(a) - rank(b)));
   } catch {}
 }
@@ -3086,7 +3111,7 @@ const clipMime = () => ['video/mp4;codecs=avc1.42E01F,mp4a.40.2', 'video/mp4', '
 function clipSource() {
   if (V.screen && V.screenStream?.getVideoTracks()[0]?.readyState === 'live') return { key: 'me:' + V.screenStream.id, video: V.screenStream, sys: true, label: 'your screen' };
   if (CLIP.desk?.getVideoTracks()[0]?.readyState === 'live') return { key: 'desk', video: CLIP.desk, sys: true, label: 'your screen' };
-  if (V.channelId) for (const v of participants()) {
+  if (V.channelId && prefs.clipWatched) for (const v of participants()) {
     if (!v.screen || !v.screenStream) continue; const p = V.peers.get(v.socketId); const st = p?.streams.get(v.screenStream);
     if (st?.getVideoTracks()[0]?.readyState === 'live') return { key: 'peer:' + st.id, video: st, sys: false, label: `${user(v.userId).displayName}'s screen` };
   }
