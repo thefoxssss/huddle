@@ -1005,6 +1005,7 @@ function bindSocket() {
     renderRail(); renderSide(); if (S.view.guildId === g.id) { renderMainHead(); renderMembers(); if (!$('#msgs') && !$('.stage')) renderMain(); }
   });
   socket.on('clip:all', (d) => onGroupClip(d));
+  socket.on('game:state', ({ channelId, game }) => { if (V.channelId === channelId) setGame(game, channelId); });
   socket.on('watch:state', ({ channelId, state }) => { if (V.channelId === channelId) setWatch(state); });
   socket.on('voice:kicked', ({ reason } = {}) => { if (V.channelId) { leaveVoice(true); toast(reason === 'timeout' ? 'You were timed out, so you left the call' : 'You were removed from the call'); } });
   socket.on('guild:remove', ({ guildId, reason }) => {
@@ -2069,6 +2070,7 @@ async function joinVoice(channelId) {
   if (V.mic) meter(S.me.id, V.mic);
   for (const p of r.peers || []) createPeer(p.socketId, p.userId, p.vkey);
   W.state = r.watch || null; W.recvAt = Date.now(); setTimeout(groupClipIntro, 1200);
+  GM2.game = null; if (r.game) setTimeout(() => setGame(r.game, channelId), 300);
   sfx.join(); pushState(); startMeterLoop();
   renderSide(); if (S.view.channelId === channelId) renderMain();
 }
@@ -2080,6 +2082,7 @@ async function rejoinVoice() {
   const r = await api('voice:join', { channelId: ch, vkey: V.vkey, resume: true, state: { muted: V.muted, deafened: V.deafened } });
   if (r.error) return leaveVoice();
   for (const x of r.peers || []) adoptPeer(x.socketId, x.userId, x.vkey);
+  if (r.game) setGame(r.game, ch);
   setTimeout(() => { for (const p of [...V.peers.values()]) if (p.unconfirmed) closePeer(p.sid); renderStage(); }, 15000);
   pushState(); renderStage();
 }
@@ -2096,7 +2099,7 @@ function adoptPeer(sid, uid, vkey) {
   return createPeer(sid, uid, vkey);
 }
 function leaveVoice(silent) {
-  V.vkey = null; stopSounds(); if (W.state) { W.state = null; renderWatch(); }
+  V.vkey = null; stopSounds(); if (W.state) { W.state = null; renderWatch(); } if (GM2.game) { GM2.game = null; renderGame(); }
   if (!V.channelId) return;
   api('voice:leave');
   for (const sid of [...V.peers.keys()]) closePeer(sid);
@@ -2500,12 +2503,13 @@ function renderStage() {
     <button class="${V.screen ? 'lit' : ''}" data-a="toggleScreen" title="${V.screen ? 'Stop sharing' : 'Share your screen (' + (SHARE_Q[prefs.shareQ] || SHARE_Q['1080p30']).label + ')'}">${I.screen}</button>
     ${V.guildId ? `<button data-a="soundPop" title="Soundboard">${I.sound}</button>` : ''}
     <button class="${W.state ? 'lit' : ''}" data-a="watchOpen" title="Watch YouTube together">${I.tv}</button>
+    <button class="${GM2.game ? 'lit' : ''}" data-a="gamesOpen" title="Play a board game">🎲</button>
     <button data-a="fixAudio" title="Can't hear anyone? Reset audio">🔧</button>
     <button class="gclipBtn" data-a="groupClip" title="Group clip: save everyone’s view (say “Huddle, clip it” or ${esc(prefs.keys.gclip || 'set a key')})">${I.film}<span>ALL</span></button>
     ${CLIP.key ? `<button class="clipRec" data-a="saveClip" title="Save the last 30 seconds (${esc(prefs.keys.clip || 'set a key in Keybinds')})">${I.film}</button>` : ''}
     <button class="hang" data-a="leaveVoice" title="Leave">${I.hang}</button>`;
 }
-function attachStageMedia() { renderStage(); if (W.state) renderWatch(); }
+function attachStageMedia() { renderStage(); if (W.state) renderWatch(); if (GM2.game) renderGame(); }
 // incoming call ringing
 const rings = new Map();
 function ringToast(channelId, from) {
@@ -3309,6 +3313,176 @@ Object.assign(A, {
   },
   gcFocus: (el) => { const box = el.closest('.gclip'); if (el.classList.contains('wait')) return; $$('.gcTile', box).forEach((t) => t.classList.toggle('focus', t === el)); for (const v of gcVids(box)) v.muted = v.closest('.gcTile') !== el; $$('.gcName', box).forEach((n) => { n.innerHTML = n.innerHTML.replace(/ 🔊$/, ''); }); const nm = $('.gcName', el); if (nm) nm.innerHTML += ' 🔊'; },
   gcFull: (el) => el.closest('.gclip').requestFullscreen?.().catch(() => {}),
+});
+
+// =====================================================================
+// Board games in calls (rules live in /games-logic.js, shared with the server)
+// =====================================================================
+const GM2 = { game: null, chId: null, mod: null, sel: null, lastKey: null, flip: false };
+const GAME_LIST = [['ttt', 'Tic-Tac-Toe', '❌⭕', 'Use any picture as your piece'], ['chess', 'Chess', '♟️', 'Full rules: castling, en passant, promotion'], ['c4', 'Connect Four', '🔴🟡', 'Drop discs, get four in a row'],
+  ['ck', 'Checkers', '⚫🔴', 'Forced jumps, double jumps, kings'], ['rv', 'Reversi', '⚪⚫', 'Flip your friend’s pieces'], ['db', 'Dots & Boxes', '🔲', '2–4 players, close the most boxes']];
+const SEAT_COLORS = ['#ff4f6d', '#4ea8ff', '#3ddc97', '#f5c542'];
+async function gamesMod() { return GM2.mod ||= await import('/games-logic.js'); }
+function gamesModal() {
+  if (!V.channelId) return toast('Join a call to play games');
+  const w = modal(`<h3>🎲 Play a game</h3><p class="sub">Everyone in the call can watch. Pick one and a friend joins in.</p>
+    <div class="gameGrid">${GAME_LIST.map(([k, n, e, d]) => `<button class="gameCard" data-k="${k}"><span class="ge">${e}</span><b>${n}</b><span>${d}</span></button>`).join('')}</div>
+    <div class="acts"><button class="btn ghost" data-a="closeModal">Cancel</button></div>`, 'gamesModal');
+  w.onclick = async (e) => { const k = e.target.closest('.gameCard')?.dataset.k; if (!k) return; const r = await call('game:new', { kind: k }); if (!r.error) closeModal(); };
+}
+function setGame(g, chId) {
+  const prev = GM2.game; GM2.game = g; GM2.chId = chId;
+  if (!g || !prev || prev.id !== g.id) GM2.sel = null;
+  const key = g ? `${g.id}:${g.moves || 0}:${g.status}` : null;
+  if (g && key !== GM2.lastKey) {
+    if (g.status === 'over' && prev?.status === 'playing') { const won = g.result?.winner != null && g.seats[g.result.winner]?.uid === S.me.id; tone(won ? [523, 659, 784, 1047] : [440, 392, 330], 0.11, 0.02, 0.16); }
+    else if (prev && g.moves !== prev.moves) tone([g.state?.turn != null && g.seats[g.state.turn]?.uid === S.me.id ? 880 : 660], 0.05, 0.01, 0.08);
+    else if (prev?.status === 'lobby' && g.status === 'playing') tone([523, 784], 0.08, 0.02, 0.1);
+  }
+  GM2.lastKey = key; renderGame();
+}
+async function renderGame() {
+  const stage = $('#stage'); const g = GM2.game;
+  if (!g || !V.channelId || GM2.chId !== V.channelId) { $('#gameBox')?.remove(); stage?.classList.remove('gaming'); return; }
+  if (!stage) return;
+  const mod = await gamesMod(); const G = mod.GAMES[g.kind];
+  stage.classList.add('gaming');
+  let box = $('#gameBox'); if (!box) { box = document.createElement('div'); box.id = 'gameBox'; box.className = 'gameBox'; stage.prepend(box); }
+  const mySeat = g.seats.findIndex((x) => x.uid === S.me.id);
+  const turnSeat = g.status === 'playing' ? g.state.turn : null;
+  const myTurn = turnSeat !== null && turnSeat === mySeat;
+  let status;
+  if (g.status === 'lobby') status = g.seats.length < G.min ? 'Waiting for a friend to join…' : G.max > 2 ? `${g.seats.length} players. Start when everyone’s in` : '';
+  else if (g.status === 'playing') status = myTurn ? '<b>Your turn</b>' : `${esc(user(g.seats[turnSeat].uid).displayName)}’s turn`;
+  else { const r = g.result || {}; status = r.draw ? `🤝 Draw${r.how ? ' · ' + esc(r.how) : ''}` : r.winner != null ? `🏆 <b>${esc(user(g.seats[r.winner].uid).displayName)}</b> wins${r.how ? ' · ' + esc(r.how) : ''}` : 'Game over'; if (r.scores) status += ` · ${r.scores.join(' – ')}`; }
+  if (g.kind === 'chess' && g.status === 'playing' && g.state.check) status += ' · <span class="chk">Check!</span>';
+  if (g.kind === 'ck' && g.status === 'playing' && g.state.chain != null && myTurn) status += ' · keep jumping!';
+  if (g.kind === 'rv' && g.status === 'playing' && g.state.passed != null) status += ` · ${esc(user(g.seats[g.state.passed].uid).displayName)} had no moves`;
+  const seatsH = g.seats.map((x, i) => `<span class="gSeat ${turnSeat === i ? 'turn' : ''}" style="--sc:${SEAT_COLORS[i]}">${av(user(x.uid), { noDeco: true })}<b>${esc(user(x.uid).displayName)}</b>${seatTag(g, i)}${g.status === 'over' && g.result?.scores ? `<em>${g.result.scores[i]}</em>` : ''}</span>`).join('<span class="gVs">vs</span>');
+  const btns = [];
+  if (g.status === 'lobby' && mySeat < 0 && g.seats.length < G.max) btns.push('<button class="btn sm" data-a="gSit">Join game</button>');
+  if (g.status === 'lobby' && G.max > 2 && g.seats.length >= G.min && mySeat >= 0) btns.push('<button class="btn sm" data-a="gStart">Start</button>');
+  if (G.pieces && mySeat >= 0 && g.status !== 'over') btns.push('<button class="btn ghost sm" data-a="gPiece">🖼 My piece</button>');
+  if (g.status === 'over' && mySeat >= 0) btns.push('<button class="btn sm" data-a="gRematch">Rematch</button>');
+  if (g.status === 'over') btns.push('<button class="btn ghost sm" data-a="gNew">New game</button>');
+  if (mySeat >= 0 && g.status !== 'over') btns.push(`<button class="btn ghost sm" data-a="gStand">${g.status === 'playing' ? 'Give up' : 'Leave'}</button>`);
+  btns.push('<button class="iconBtn" data-a="gClose" title="Close game">✕</button>');
+  box.innerHTML = `<div class="gHead"><span class="gName">${G.emoji} ${G.name}</span><div class="gSeats">${seatsH}</div><span class="gStatus ${myTurn ? 'mine' : ''}">${status}</span><div class="gBtns">${btns.join('')}</div></div>
+    <div class="gBoard ${g.kind} ${myTurn ? 'myTurn' : ''}">${g.state ? boardHtml(g, mod, mySeat) : `<div class="gLobby">${G.emoji}<b>${G.name}</b><span>${g.seats.length}/${G.max} players</span></div>`}</div>`;
+}
+function seatTag(g, i) {
+  if (g.kind === 'chess') return `<i class="cTag ${i ? 'b' : 'w'}"></i>`;
+  if (g.kind === 'ttt' || g.kind === 'c4') return `<i class="pTag">${pieceHtml(g, i)}</i>`;
+  if (g.kind === 'ck') return `<i class="ckTag s${i}"></i>`;
+  if (g.kind === 'rv') return `<i class="rvTag s${i}"></i>`;
+  return '';
+}
+function pieceHtml(g, seat) {
+  const p = g.seats[seat]?.piece;
+  if (p?.img && safeUrl(p.img)) return `<img src="${safeUrl(p.img)}" alt="" draggable="false">`;
+  if (p?.text) return `<span class="ptxt">${esc(p.text)}</span>`;
+  if (g.kind === 'ttt') return `<span class="ptxt d${seat}">${seat ? '○' : '✕'}</span>`;
+  return `<span class="disc s${seat}"></span>`;
+}
+const CHESS_GLYPH = { p: '♟', r: '♜', n: '♞', b: '♝', q: '♛', k: '♚' };
+function boardHtml(g, mod, mySeat) {
+  const st = g.state, k = g.kind, play = g.status === 'playing' && st.turn === mySeat;
+  const win = new Set(g.result?.line || []);
+  if (k === 'ttt') return `<div class="tttB">${st.b.map((v, i) => `<button class="tc ${win.has(i) ? 'win' : ''} ${st.last === i ? 'last' : ''}" ${play && v === null ? `data-a="gMove" data-m='{"i":${i}}'` : 'disabled'}>${v === null ? (play ? `<span class="ghost">${pieceHtml(g, mySeat)}</span>` : '') : pieceHtml(g, v)}</button>`).join('')}</div>`;
+  if (k === 'c4') {
+    const [W, H] = mod.C4_SIZE; let h = '<div class="c4B">';
+    for (let c = 0; c < W; c++) { h += `<button class="c4Col" ${play && st.b[c] === null ? `data-a="gMove" data-m='{"c":${c}}'` : 'disabled'}>`; for (let r = 0; r < H; r++) { const i = r * W + c, v = st.b[i]; h += `<span class="c4Cell ${win.has(i) ? 'win' : ''} ${st.last === i ? 'last' : ''}">${v === null ? '' : pieceHtml(g, v)}</span>`; } h += '</button>'; }
+    return h + '</div>';
+  }
+  if (k === 'chess') {
+    const ch = new (mod.ChessLib)(st.fen); const flip = mySeat === 1; const files = 'abcdefgh';
+    const legal = GM2.sel ? mod.GAMES.chess.legal(st, GM2.sel) : [];
+    let h = '<div class="chB">';
+    for (let rr = 0; rr < 8; rr++) for (let cc = 0; cc < 8; cc++) {
+      const r = flip ? 7 - rr : rr, c = flip ? 7 - cc : cc; const sq = files[c] + (8 - r); const pc = ch.get(sq);
+      const dark = (r + c) % 2 === 1; const isLast = st.last && (st.last.from === sq || st.last.to === sq);
+      const kingChk = st.check && pc?.type === 'k' && pc.color === ch.turn();
+      h += `<button class="sq ${dark ? 'd' : 'l'} ${GM2.sel === sq ? 'sel' : ''} ${legal.includes(sq) ? (pc ? 'cap' : 'dot') : ''} ${isLast ? 'last' : ''} ${kingChk ? 'inchk' : ''}" ${play ? `data-a="gChess" data-sq="${sq}"` : 'disabled'}>
+        ${pc ? `<span class="cp ${pc.color}">${CHESS_GLYPH[pc.type]}</span>` : ''}${cc === 0 ? `<i class="rk">${8 - r}</i>` : ''}${rr === 7 ? `<i class="fl">${files[c]}</i>` : ''}</button>`;
+    }
+    return h + `</div><div class="chMoves">${(st.sans || []).map((m, i) => (i % 2 ? '' : `<b>${i / 2 + 1}.</b>`) + esc(m)).join(' ')}</div>`;
+  }
+  if (k === 'ck') {
+    const flip = mySeat === 1; const legal = GM2.sel != null ? mod.GAMES.ck.legal(st, GM2.sel) : [];
+    const movable = play ? new Set(mod.GAMES.ck.allMoves(st, st.turn).map((m) => m.from)) : new Set();
+    let h = '<div class="ckB">';
+    for (let rr = 0; rr < 8; rr++) for (let cc = 0; cc < 8; cc++) {
+      const r = flip ? 7 - rr : rr, c = flip ? 7 - cc : cc; const i = r * 8 + c; const v = st.b[i]; const dark = (r + c) % 2 === 1;
+      const isLast = st.last && (st.last.from === i || st.last.to === i);
+      h += `<button class="sq ${dark ? 'd' : 'l'} ${GM2.sel === i ? 'sel' : ''} ${legal.includes(i) ? 'dot' : ''} ${isLast ? 'last' : ''} ${movable.has(i) ? 'can' : ''}" ${play && dark ? `data-a="gCk" data-i="${i}"` : 'disabled'}>${v === null ? '' : `<span class="ckP s${v % 2} ${v >= 2 ? 'king' : ''}"></span>`}</button>`;
+    }
+    return h + '</div>';
+  }
+  if (k === 'rv') {
+    const legal = new Set(play ? mod.GAMES.rv.legal(st) : []); const n = [0, 1].map((s) => st.b.filter((x) => x === s).length);
+    return `<div class="rvB">${st.b.map((v, i) => `<button class="sq ${legal.has(i) ? 'dot' : ''} ${st.last === i ? 'last' : ''}" ${legal.has(i) ? `data-a="gMove" data-m='{"i":${i}}'` : 'disabled'}>${v === null ? '' : `<span class="rvP s${v}"></span>`}</button>`).join('')}</div><div class="rvScore"><span class="rvP s0"></span>${n[0]} <span class="rvP s1"></span>${n[1]}</div>`;
+  }
+  if (k === 'db') {
+    const N = mod.DB_SIZE; let h = `<div class="dbB" style="--n:${N}">`;
+    for (let r = 0; r <= 2 * N; r++) for (let c = 0; c <= 2 * N; c++) {
+      if (r % 2 === 0 && c % 2 === 0) h += '<i class="dot"></i>';
+      else if (r % 2 === 0) { const rr = r / 2, cc = (c - 1) / 2, v = st.h[rr * N + cc]; const last = st.last?.t === 'h' && st.last.r === rr && st.last.c === cc; h += `<button class="ln h ${v !== null ? 'on' : ''} ${last ? 'last' : ''}" style="${v !== null ? `--sc:${SEAT_COLORS[v]}` : ''}" ${play && v === null ? `data-a="gMove" data-m='{"t":"h","r":${rr},"c":${cc}}'` : 'disabled'}></button>`; }
+      else if (c % 2 === 0) { const rr = (r - 1) / 2, cc = c / 2, v = st.v[rr * (N + 1) + cc]; const last = st.last?.t === 'v' && st.last.r === rr && st.last.c === cc; h += `<button class="ln v ${v !== null ? 'on' : ''} ${last ? 'last' : ''}" style="${v !== null ? `--sc:${SEAT_COLORS[v]}` : ''}" ${play && v === null ? `data-a="gMove" data-m='{"t":"v","r":${rr},"c":${cc}}'` : 'disabled'}></button>`; }
+      else { const v = st.box[((r - 1) / 2) * N + (c - 1) / 2]; h += `<span class="bx" style="${v !== null ? `--sc:${SEAT_COLORS[v]}` : ''}">${v !== null ? av(user(g.seats[v].uid), { noDeco: true }) : ''}</span>`; }
+    }
+    return h + '</div>';
+  }
+  return '';
+}
+function gMove(m) { const g = GM2.game; if (!g) return; GM2.sel = null; call('game:move', { id: g.id, m }); }
+function pieceModal() {
+  const g = GM2.game; if (!g) return;
+  const w = modal(`<h3>🖼 Your piece</h3><p class="sub">This is what shows on the board for your moves. Pick anything: an emoji, your profile picture, an uploaded image or a GIF.</p>
+    <div class="pcPick"><div class="pcRow"><input class="input" id="pcText" maxlength="6" placeholder="Emoji or letters, e.g. 🐸"><button class="btn" id="pcTextGo">Use</button></div>
+    <div class="pcRow"><button class="btn ghost" id="pcAvatar" ${S.me.avatar ? '' : 'disabled'}>Use my profile picture</button><button class="btn ghost" id="pcUp">Upload an image</button><button class="btn ghost" id="pcReset">Default</button></div>
+    <b class="pcH">Your saved GIFs</b><div class="pcGifs">${(S.gifs || []).slice(0, 40).map((x) => `<button data-u="${safeUrl(x.url)}"><img src="${safeUrl(x.url)}" alt="" loading="lazy"></button>`).join('') || '<span class="muted">Star GIFs in the GIF picker to use them here.</span>'}</div></div>
+    <div class="acts"><button class="btn ghost" data-a="closeModal">Close</button></div>`, 'pieceModal');
+  const set = async (piece) => { const r = await call('game:piece', { id: g.id, piece }); if (!r.error) { closeModal(); toast('Piece updated'); } };
+  $('#pcTextGo', w).onclick = () => { const t = $('#pcText', w).value.trim(); if (t) set({ text: t }); };
+  $('#pcText', w).onkeydown = (e) => { if (e.key === 'Enter') $('#pcTextGo', w).click(); };
+  $('#pcAvatar', w).onclick = () => set({ img: S.me.avatar });
+  $('#pcReset', w).onclick = () => set(null);
+  $('#pcUp', w).onclick = () => pickAndCrop({ title: 'Crop your piece', aspect: 1, outW: 256, outH: 256, round: false }, (url) => set({ img: url }));
+  $('.pcGifs', w).onclick = (e) => { const u = e.target.closest('[data-u]')?.dataset.u; if (u) set({ img: u }); };
+}
+Object.assign(A, {
+  gamesOpen: () => (GM2.game && GM2.game.status !== 'over' ? toast('A game is already open in this call') : gamesModal()),
+  gNew: () => gamesModal(),
+  gSit: () => call('game:sit', { id: GM2.game?.id }),
+  gStart: () => call('game:start', { id: GM2.game?.id }),
+  gStand: () => { const g = GM2.game; if (!g) return; if (g.status === 'playing') confirmModal('Give up?', 'Your friend wins this game.', 'Give up', () => call('game:stand', { id: g.id })); else call('game:stand', { id: g.id }); },
+  gRematch: () => call('game:rematch', { id: GM2.game?.id }),
+  gClose: () => { const g = GM2.game; if (!g) return; if (g.status === 'playing' && g.seats.some((x) => x.uid === S.me.id)) confirmModal('End this game?', 'It closes for everyone.', 'End game', () => call('game:close', { id: g.id })); else call('game:close', { id: g.id }); },
+  gPiece: () => pieceModal(),
+  gMove: (el) => { try { gMove(JSON.parse(el.dataset.m)); } catch {} },
+  gChess: async (el) => {
+    const g = GM2.game; const mod = await gamesMod(); const sq = el.dataset.sq; const st = g.state;
+    const ch = new mod.ChessLib(st.fen); const pc = ch.get(sq); const myColor = g.seats.findIndex((x) => x.uid === S.me.id) === 1 ? 'b' : 'w';
+    if (GM2.sel && mod.GAMES.chess.legal(st, GM2.sel).includes(sq)) {
+      const from = GM2.sel; const mover = ch.get(from);
+      if (mover?.type === 'p' && (sq[1] === '8' || sq[1] === '1')) {
+        const r = el.getBoundingClientRect();
+        const m = ctxMenu(r.left, r.top, ['q', 'r', 'b', 'n'].map((p) => `<button data-p="${p}"><span class="cp ${myColor}" style="font-size:26px">${CHESS_GLYPH[p]}</span> ${{ q: 'Queen', r: 'Rook', b: 'Bishop', n: 'Knight' }[p]}</button>`).join(''));
+        m.onclick = (e) => { const p = e.target.closest('[data-p]')?.dataset.p; if (!p) return; m.remove(); gMove({ from, to: sq, promotion: p }); };
+        return;
+      }
+      return gMove({ from, to: sq });
+    }
+    GM2.sel = pc && pc.color === myColor && GM2.sel !== sq ? sq : null; renderGame();
+  },
+  gCk: async (el) => {
+    const g = GM2.game; const mod = await gamesMod(); const i = +el.dataset.i; const st = g.state;
+    if (GM2.sel != null && mod.GAMES.ck.legal(st, GM2.sel).includes(i)) return gMove({ from: GM2.sel, to: i });
+    const mine = st.b[i] !== null && st.b[i] % 2 === st.turn;
+    if (st.chain != null && i !== st.chain) { GM2.sel = st.chain; return renderGame(); }
+    GM2.sel = mine && GM2.sel !== i ? i : null; renderGame();
+    if (mine && !mod.GAMES.ck.legal(st, i).length && mod.GAMES.ck.allMoves(st, st.turn).some((m) => m.jump)) toast('You have to jump with another piece');
+  },
 });
 
 // boot

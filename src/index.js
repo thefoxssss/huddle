@@ -1,3 +1,4 @@
+import { GAMES } from '../public/games-logic.js';
 // Huddle server for Cloudflare Workers.
 // One Durable Object ("Hub") holds everything: SQLite storage for accounts, servers,
 // channels, messages and files, plus hibernating WebSockets for realtime + voice signaling.
@@ -99,6 +100,7 @@ export class Hub extends DurableObject {
     this.run('CREATE TABLE IF NOT EXISTS unfurls (url TEXT PRIMARY KEY, data TEXT, at INTEGER)');
     this.run('CREATE TABLE IF NOT EXISTS watch (channel_id INTEGER PRIMARY KEY, data TEXT NOT NULL)');
     addCol('messages', 'clipgroup', 'TEXT');
+    this.run('CREATE TABLE IF NOT EXISTS games (channel_id INTEGER PRIMARY KEY, data TEXT NOT NULL)');
     this.run('CREATE TABLE IF NOT EXISTS group_clips (id TEXT PRIMARY KEY, message_id INTEGER, channel_id INTEGER, voice_id INTEGER, by_id INTEGER, at INTEGER)');
   }
 
@@ -195,7 +197,7 @@ export class Hub extends DurableObject {
     const a = ws.deserializeAttachment() || {};
     if (!a.voice) return;
     const v = a.voice; a.voice = null; ws.serializeAttachment(a);
-    if (!this.socks().some((s) => s.ws !== ws && s.a.voice?.channelId === v.channelId)) this.run('DELETE FROM watch WHERE channel_id=?', v.channelId);
+    if (!this.socks().some((s) => s.ws !== ws && s.a.voice?.channelId === v.channelId)) { this.run('DELETE FROM watch WHERE channel_id=?', v.channelId); this.run('DELETE FROM games WHERE channel_id=?', v.channelId); }
     for (const s of this.socks()) if (s.ws !== ws && s.a.voice?.channelId === v.channelId) this.send(s.ws, 'voice:peer-left', { socketId: a.sid, vkey: v.vkey || null, dropped: !!a.dropping });
     if (v.guildId) this.pushVoice(v.guildId); else this.callUpdate(v.channelId);
   }
@@ -767,7 +769,7 @@ export class Hub extends DurableObject {
           this.toUsers(others, 'call:ring', { channelId: c.id, from: me });
           this.callUpdate(c.id);
         }
-        return { peers, watch: this.watchOut(c.id) };
+        return { peers, watch: this.watchOut(c.id), game: this.gameGet(c.id) };
       }
       case 'voice:leave': { this.leaveVoice(ws); return; }
       case 'voice:state': {
@@ -1080,6 +1082,53 @@ export class Hub extends DurableObject {
         const t = this.one('SELECT * FROM channels WHERE id=?', m.channel_id); this.toChannel(t, 'message:update', this.msgOut(m.id));
         return;
       }
+      // board games inside a call: the server holds the board and checks every move
+      case 'game:new': case 'game:sit': case 'game:stand': case 'game:start': case 'game:move': case 'game:piece': case 'game:rematch': case 'game:close': {
+        const cur = ws.deserializeAttachment(); if (!cur.voice) fail('Join a call first');
+        const ch = cur.voice.channelId; let g = this.gameGet(ch);
+        if (ev === 'game:new') {
+          const G = GAMES[d.kind]; if (!G) fail('Unknown game');
+          if (g && g.status === 'playing' && g.seats.some((x) => x.uid === me) === false && now() - g.updatedAt < 120000) fail('A game is already going in this call');
+          g = { id: rid(8), kind: d.kind, status: 'lobby', seats: [{ uid: me, piece: null }], state: null, result: null, by: me, createdAt: now() };
+          if (cur.voice.guildId) this.checkTimeout(me, cur.voice.guildId);
+          this.gameSave(ch, g); return { id: g.id };
+        }
+        if (!g || (d.id && g.id !== d.id)) fail('That game ended');
+        const G = GAMES[g.kind]; const seat = g.seats.findIndex((x) => x.uid === me);
+        if (ev === 'game:sit') {
+          if (g.status !== 'lobby') fail('The game already started'); if (seat >= 0) return;
+          if (g.seats.length >= G.max) fail('The game is full');
+          g.seats.push({ uid: me, piece: null });
+          if (G.max === 2 && g.seats.length === 2) { g.state = G.init(2); g.status = 'playing'; }
+        } else if (ev === 'game:stand') {
+          if (seat < 0) return;
+          if (g.status === 'playing') { g.status = 'over'; g.result = { winner: g.seats.length === 2 ? 1 - seat : null, draw: g.seats.length !== 2, how: `${this.userById(me)?.display_name || 'someone'} left` }; }
+          else g.seats.splice(seat, 1);
+          if (!g.seats.length) g = null;
+        } else if (ev === 'game:start') {
+          if (g.status !== 'lobby') return; if (g.seats.length < G.min) fail(`Need at least ${G.min} players`);
+          g.state = G.init(g.seats.length); g.status = 'playing';
+        } else if (ev === 'game:move') {
+          if (g.status !== 'playing') fail('The game isn’t running'); if (seat < 0) fail('You’re watching this one');
+          if (g.state.turn !== seat) fail('Not your turn');
+          try { g.state = G.move(g.state, seat, d.m || {}); } catch (e) { if (e.userError) fail(e.message); throw e; }
+          g.moves = (g.moves || 0) + 1;
+          const res = G.result(g.state); if (res) { g.status = 'over'; g.result = res; }
+        } else if (ev === 'game:piece') {
+          if (seat < 0) fail('Sit down to pick a piece'); if (!G.pieces) fail('This game doesn’t use custom pieces');
+          const pc = d.piece || null; let out = null;
+          if (pc?.img) { const x = clean(pc.img, 400); if (x.startsWith('/f/') || /^https:\/\/[a-z0-9.-]*klipy\.com\//i.test(x) || /^https:\/\/media\d*\.giphy\.com\//i.test(x)) out = { img: x }; else fail('Use an uploaded image or a GIF'); }
+          else if (pc?.text) out = { text: [...clean(pc.text, 16).trim()].slice(0, 3).join('') };
+          g.seats[seat].piece = out;
+        } else if (ev === 'game:rematch') {
+          if (g.status !== 'over') return; if (seat < 0) fail('Only players can start a rematch');
+          g.seats = [...g.seats.slice(1), g.seats[0]]; g.state = G.init(g.seats.length); g.status = 'playing'; g.result = null; g.moves = 0;
+        } else if (ev === 'game:close') {
+          if (seat < 0 && g.by !== me && g.status === 'playing') fail('Only players can end the game');
+          g = null;
+        }
+        this.gameSave(ch, g); return;
+      }
       case 'activity:set': {
         const cur = ws.deserializeAttachment(); const g = d.game && typeof d.game === 'object' ? d.game : null;
         const next = g ? { type: 'playing', name: clean(g.name, 80).trim(), since: Math.min(now(), Number(g.since) || now()) } : null;
@@ -1125,6 +1174,11 @@ export class Hub extends DurableObject {
     if (!gid) return;
     const m = this.one('SELECT timeout_until FROM members WHERE guild_id=? AND user_id=?', gid, me);
     if (m?.timeout_until > now()) fail(`You're timed out in this server for ${Math.ceil((m.timeout_until - now()) / 60000)} more min`);
+  }
+  gameGet(chId) { const r = this.one('SELECT data FROM games WHERE channel_id=?', chId); return r ? JSON.parse(r.data) : null; }
+  gameSave(chId, g) {
+    if (g) { g.updatedAt = now(); this.run('INSERT OR REPLACE INTO games(channel_id, data) VALUES(?,?)', chId, JSON.stringify(g)); } else this.run('DELETE FROM games WHERE channel_id=?', chId);
+    for (const s of this.socks()) if (s.a.voice?.channelId === chId) this.send(s.ws, 'game:state', { channelId: chId, game: g });
   }
   watchOut(chId) {
     const w = this.one('SELECT data FROM watch WHERE channel_id=?', chId); if (!w) return null;
