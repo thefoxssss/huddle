@@ -236,7 +236,7 @@ function applyLook() {
 let syncT = 0;
 function syncSettings() {
   clearTimeout(syncT);
-  syncT = setTimeout(() => { if (socket?.connected) api('settings:save', { settings: { look: LOOK, prefs: { notifyAll: prefs.notifyAll, sounds: prefs.sounds, noise: prefs.noise, outVol: prefs.outVol, sbVol: prefs.sbVol, notifSound: prefs.notifSound, notifVol: prefs.notifVol, shareQ: prefs.shareQ, camQ: prefs.camQ, shareAudio: prefs.shareAudio, keys: prefs.keys, pttOnly: prefs.pttOnly, showGame: prefs.showGame, clipAlways: prefs.clipAlways, groupClips: prefs.groupClips, voiceClip: prefs.voiceClip, upMbps: prefs.upMbps, shareAudioMode: prefs.shareAudioMode, clipWatched: prefs.clipWatched, customGames: prefs.customGames } } }); }, 800);
+  syncT = setTimeout(() => { if (socket?.connected) api('settings:save', { settings: { look: LOOK, prefs: { notifyAll: prefs.notifyAll, sounds: prefs.sounds, noise: prefs.noise, nsMode: prefs.nsMode, outVol: prefs.outVol, sbVol: prefs.sbVol, notifSound: prefs.notifSound, notifVol: prefs.notifVol, shareQ: prefs.shareQ, camQ: prefs.camQ, shareAudio: prefs.shareAudio, keys: prefs.keys, pttOnly: prefs.pttOnly, showGame: prefs.showGame, clipAlways: prefs.clipAlways, groupClips: prefs.groupClips, voiceClip: prefs.voiceClip, upMbps: prefs.upMbps, shareAudioMode: prefs.shareAudioMode, clipWatched: prefs.clipWatched, customGames: prefs.customGames } } }); }, 800);
 }
 function saveLook() { LS.set('huddle_look', LOOK); applyLook(); applySizes(); syncSettings(); }
 applyLook();
@@ -1698,7 +1698,7 @@ async function settingsModal(tab = settingsTab) {
     body = `<label class="field"><span>Microphone</span><select class="input" id="sMic">${opts('audioinput', prefs.micId)}</select></label>
       <label class="field"><span>Speakers / headphones</span><select class="input" id="sSpk">${opts('audiooutput', prefs.spkId)}</select></label>
       <label class="field"><span>Camera</span><select class="input" id="sCam">${opts('videoinput', prefs.camId)}</select></label>
-      <label class="check"><input type="checkbox" id="sNoise" ${prefs.noise ? 'checked' : ''}> Noise suppression & echo cancellation</label>
+      <label class="field"><span>Noise suppression</span><select class="input" id="sNs">${[['ai', 'AI (best): removes keyboards, fans, dogs, background voices'], ['rnnoise', 'Strong: lighter AI filter for slow PCs'], ['standard', 'Standard: basic browser filter'], ['off', 'Off: raw mic (for music or a studio mic)']].map(([v, l]) => `<option value="${v}" ${nsMode() === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       <hr class="s"><label class="field"><span>Output volume (everyone) <b id="outV">${Math.round((prefs.outVol ?? 1) * 100)}%</b></span><input type="range" min="0" max="200" step="5" id="sOut" value="${Math.round((prefs.outVol ?? 1) * 100)}"></label>
       <label class="field"><span>Soundboard volume <b id="sbV">${Math.round((prefs.sbVol ?? 0.6) * 100)}%</b></span><input type="range" min="0" max="200" step="5" id="sSb" value="${Math.round((prefs.sbVol ?? 0.6) * 100)}"></label>
       <p style="color:var(--ink3);font-size:13px;margin-top:-6px">Tip: click a friend in a voice channel to turn them up to 300% or down.</p>
@@ -1754,7 +1754,7 @@ async function settingsModal(tab = settingsTab) {
     $('#sMic', w).onchange = (e) => { prefs.micId = e.target.value; savePrefs(); if (V.channelId) restartMic(); if (micTest) { stopMicTest(); startMicTest(); } };
     $('#sSpk', w).onchange = (e) => { prefs.spkId = e.target.value; savePrefs(); applyOutput(); };
     $('#sCam', w).onchange = (e) => { prefs.camId = e.target.value; savePrefs(); if (V.cam) { stopCam(); startCam(); } };
-    $('#sNoise', w).onchange = (e) => { prefs.noise = e.target.checked; savePrefs(); if (V.channelId) restartMic(); };
+    $('#sNs', w).onchange = (e) => { prefs.nsMode = e.target.value; prefs.noise = e.target.value !== 'off'; savePrefs(); if (V.channelId) restartMic(); toast(e.target.value === 'ai' ? '🎧 AI noise suppression on' : 'Noise suppression: ' + e.target.selectedOptions[0].text.split(':')[0]); };
     $('#sOut', w).oninput = (e) => { prefs.outVol = e.target.value / 100; $('#outV').textContent = e.target.value + '%'; applyVolumes(); savePrefs(); };
     $('#sSb', w).oninput = (e) => { prefs.sbVol = e.target.value / 100; $('#sbV').textContent = e.target.value + '%'; sbApply(); savePrefs(); };
     $('#sShare', w).onchange = (e) => { prefs.shareQ = e.target.value; savePrefs(); toast('Applies next time you share'); };
@@ -2051,14 +2051,49 @@ document.addEventListener('dblclick', (e) => { const t = e.target.closest('.tile
 // =====================================================================
 const V = { channelId: null, guildId: null, mic: null, camStream: null, screenStream: null, peers: new Map(), muted: false, deafened: false, cam: false, screen: false, focus: null, watching: new Set(), hidePreview: false, volumes: LS.get('huddle_vols', {}), meters: new Map(), speaking: new Set() };
 V.peersUids = () => [...V.peers.values()].map((p) => p.uid);
-const micConstraints = () => ({ deviceId: prefs.micId ? { exact: prefs.micId } : undefined, echoCancellation: prefs.noise, noiseSuppression: prefs.noise, autoGainControl: true });
+const nsMode = () => prefs.nsMode || (prefs.noise === false ? 'off' : 'ai');
+// Echo cancellation stays on unless the filter is fully off; the browser's own denoiser is only used in "standard"
+// (the AI filters do a much better job and stacking them makes voices sound watery).
+const micConstraints = () => ({ deviceId: prefs.micId ? { exact: prefs.micId } : undefined, echoCancellation: nsMode() !== 'off', noiseSuppression: nsMode() === 'standard', autoGainControl: nsMode() !== 'off' });
+// AI noise suppression (GTCRN / RNNoise, run locally in an AudioWorklet, nothing leaves your PC)
+const NS = { ctx: null, wasm: {}, mods: {} };
+async function denoise(raw, mode) {
+  const kind = mode === 'rnnoise' ? 'rnnoise' : 'gtcrn';
+  NS.ctx ||= new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' });
+  if (NS.ctx.state === 'suspended') await NS.ctx.resume().catch(() => {});
+  NS.mods[kind] ||= NS.ctx.audioWorklet.addModule(`/vendor/ns/${kind}-worklet.js`);
+  const simd = kind === 'rnnoise' && WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 10, 1, 8, 0, 65, 0, 253, 15, 253, 98, 11]));
+  NS.wasm[kind] ||= fetch(`/vendor/ns/${kind === 'rnnoise' ? (simd ? 'rnnoise_simd' : 'rnnoise') : 'gtcrn'}.wasm`).then((r) => { if (!r.ok) throw new Error('wasm ' + r.status); return r.arrayBuffer(); });
+  const [, wasmBinary] = await Promise.all([NS.mods[kind], NS.wasm[kind]]);
+  const src = NS.ctx.createMediaStreamSource(raw);
+  const node = new AudioWorkletNode(NS.ctx, `@sapphi-red/web-noise-suppressor/${kind}`, { processorOptions: { maxChannels: 1, wasmBinary: wasmBinary.slice(0) }, channelCount: 1, channelCountMode: 'explicit' });
+  const dest = NS.ctx.createMediaStreamDestination(); dest.channelCount = 1;
+  src.connect(node).connect(dest);
+  const out = dest.stream, t = out.getAudioTracks()[0], stop0 = t.stop.bind(t);
+  // stopping the clean track also releases the real mic
+  t.stop = () => { stop0(); raw.getTracks().forEach((x) => x.stop()); try { src.disconnect(); node.disconnect(); node.port.postMessage('destroy'); } catch {} };
+  raw.getAudioTracks()[0]?.addEventListener('ended', () => t.stop());
+  out.rawMic = raw; return out;
+}
 const sig = (to, data) => socket.emit('voice:signal', { to, data });
 const pushState = () => api('voice:state', { muted: V.muted, deafened: V.deafened, video: V.cam, screen: V.screen, camStream: V.camStream?.id || null, screenStream: V.screenStream?.id || null });
 
 async function getMic() {
-  try { return await navigator.mediaDevices.getUserMedia({ audio: micConstraints() }); }
-  catch { try { return await navigator.mediaDevices.getUserMedia({ audio: true }); } catch { return null; } }
+  let raw;
+  try { raw = await navigator.mediaDevices.getUserMedia({ audio: micConstraints() }); }
+  catch { try { raw = await navigator.mediaDevices.getUserMedia({ audio: true }); } catch { return null; } }
+  const mode = nsMode();
+  if (mode === 'ai' || mode === 'rnnoise') {
+    try { return await denoise(raw, mode); }
+    catch (e) {
+      console.warn('AI noise suppression failed, using standard', e);
+      raw.getTracks().forEach((x) => x.stop());
+      try { return await navigator.mediaDevices.getUserMedia({ audio: { ...micConstraints(), noiseSuppression: true } }); } catch { return null; }
+    }
+  }
+  return raw;
 }
+window.__huddleMic = { get: getMic, mode: (m) => { prefs.nsMode = m; } }; // for testing
 async function joinVoice(channelId) {
   if (V.channelId === channelId) return renderMain();
   if (V.channelId) leaveVoice(true);
@@ -2331,7 +2366,12 @@ function refreshOutput() {
   applyVolumes(); applyOutput();
 }
 // What the 🔧 button does, automatically: fresh speaker output + quick reconnect to everyone.
-function shareFix() { if (!V.channelId) return; refreshOutput(); for (const p of [...V.peers.values()]) { p.resetAt = 0; resetPeer(p, 'screen share changed'); } }
+function shareFix() {
+  if (!V.channelId) return; refreshOutput();
+  for (const p of [...V.peers.values()]) { p.resetAt = 0; resetPeer(p, 'screen share changed'); }
+  // if any reconnect didn't land (both sides reconnecting at once can cross wires), redo just that one quickly
+  for (const ms of [6000, 13000]) setTimeout(() => { for (const p of [...V.peers.values()]) if (p.pc.connectionState !== 'connected') { p.resetAt = 0; resetPeer(p, 'retry after share fix'); } }, ms);
+}
 setInterval(() => {
   if (!V.channelId || !actx) return;
   if (actx.state === 'running') { audioBad = 0; if (audioBypass) setBypass(false); return; }
