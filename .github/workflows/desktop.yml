@@ -33,12 +33,17 @@ jobs:
           $t = Start-Process -FilePath bin\appaudio.exe -ArgumentList 'exclude',"$PID" -NoNewWindow -PassThru -RedirectStandardError helper-err2.txt -RedirectStandardOutput helper-out2.raw
           Start-Sleep -Seconds 3; if (!$t.HasExited) { Stop-Process -Id $t.Id -Force }
           Get-Content helper-err2.txt; if (Test-Path helper-out2.raw) { "captured bytes: " + (Get-Item helper-out2.raw).Length }
-          # mix mode (entire-screen sound) must start and must be able to read the PC's audio sessions
-          $m = Start-Process -FilePath bin\appaudio.exe -ArgumentList 'mix',"$PID" -NoNewWindow -PassThru -RedirectStandardError helper-err3.txt -RedirectStandardOutput helper-out3.raw
-          Start-Sleep -Seconds 4; if (!$m.HasExited) { Stop-Process -Id $m.Id -Force }
-          $e3 = Get-Content helper-err3.txt -Raw; $e3; if (Test-Path helper-out3.raw) { "mix bytes: " + (Get-Item helper-out3.raw).Length }
+          # mix mode (entire-screen sound): run it like the app does (stdin held open), it must stream steadily and read audio sessions
+          $psi = New-Object System.Diagnostics.ProcessStartInfo; $psi.FileName = (Resolve-Path bin\appaudio.exe).Path; $psi.Arguments = "mix $PID"
+          $psi.UseShellExecute = $false; $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+          $mp = [System.Diagnostics.Process]::Start($psi); $errTask = $mp.StandardError.ReadToEndAsync()
+          $bs = $mp.StandardOutput.BaseStream; $buf = New-Object byte[] 65536; $total = 0; $sw = [Diagnostics.Stopwatch]::StartNew()
+          $rt = $null; while ($sw.ElapsedMilliseconds -lt 4000) { if ($rt -eq $null) { $rt = $bs.ReadAsync($buf, 0, $buf.Length) }; if ($rt.Wait(200)) { $total += $rt.Result; $rt = $null } }
+          $mp.StandardInput.Close(); if (!$mp.WaitForExit(3000)) { $mp.Kill() }
+          $e3 = $errTask.Result; $e3; "mix bytes in 4 s: $total (expect ~768000)"
           if ($e3 -notmatch 'READY') { throw "mix mode did not start" }
           if ($e3 -match 'WARN sessions|Exception') { throw "mix mode could not read audio sessions" }
+          if ($total -lt 400000) { throw "mix mode is not streaming steadily" }
       - run: npm run dist
       - name: Publish release
         shell: bash
