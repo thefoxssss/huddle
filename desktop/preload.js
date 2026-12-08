@@ -19,5 +19,7 @@ contextBridge.exposeInMainWorld('huddleDesktop', {
   getServer: () => ipcRenderer.invoke('server:get'),
   retry: () => ipcRenderer.send('retry'),
   setHotkeys: (map) => ipcRenderer.invoke('hotkeys:set', map),
+  onGame: (fn) => { ipcRenderer.on('game', (_e, g) => fn(g || null)); fn(ipcRenderer.sendSync('game:get') || null); },
+  clipScreenId: () => ipcRenderer.invoke('clip:screen'),
   onHotkey: (fn) => ipcRenderer.on('hotkey', (_e, act, down) => fn(String(act), down !== false)),
 });

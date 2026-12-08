@@ -174,7 +174,9 @@ export class Hub extends DurableObject {
   toChannel(c, ev, data, exceptWs) { this.toUsers(this.channelUsers(c), ev, data, exceptWs); }
   toGuild(gid, ev, data) { this.toUsers(this.guildUsers(gid), ev, data); }
   broadcastGuild(gid) { const g = this.one('SELECT * FROM guilds WHERE id=?', gid); if (g) this.toGuild(gid, 'guild:update', this.guildOut(g)); }
-  broadcastUser(uid) { const u = this.userById(uid); if (u) this.toUsers(this.knownUserIds(uid), 'user:update', { ...this.pub(u), online: this.online(uid) }); }
+  activityOf(uid) { for (const s of this.socks()) if (s.a.uid === uid && s.a.activity) return s.a.activity; return null; }
+  userOut(u) { return u ? { ...this.pub(u), online: this.online(u.id), activity: this.activityOf(u.id) } : u; }
+  broadcastUser(uid) { const u = this.userById(uid); if (u) this.toUsers(this.knownUserIds(uid), 'user:update', this.userOut(u)); }
   voiceList(gid) {
     const out = {};
     for (const { a } of this.socks()) if (a.voice && a.voice.guildId === gid) (out[a.voice.channelId] ||= []).push({ socketId: a.sid, userId: a.uid, ...this.vstate(a.voice) });
@@ -516,7 +518,7 @@ export class Hub extends DurableObject {
         const guilds = this.all('SELECT g.* FROM guilds g JOIN members m ON m.guild_id=g.id WHERE m.user_id=? ORDER BY m.joined_at', me);
         const dms = this.all('SELECT c.* FROM channels c JOIN dm_members d ON d.channel_id=c.id WHERE d.user_id=?', me);
         const ids = this.knownUserIds(me);
-        const users = this.all(`SELECT * FROM users WHERE id IN (${ids.map(() => '?').join(',')})`, ...ids).map((u) => ({ ...this.pub(u), online: this.online(u.id) }));
+        const users = this.all(`SELECT * FROM users WHERE id IN (${ids.map(() => '?').join(',')})`, ...ids).map((u) => (this.userOut(u)));
         const reads = this.all('SELECT channel_id, last_read FROM read_state WHERE user_id=?', me);
         const lasts = this.all(`SELECT channel_id, max(id) AS m FROM messages WHERE channel_id IN (
           SELECT c.id FROM channels c JOIN members m ON m.guild_id=c.guild_id WHERE m.user_id=? UNION SELECT channel_id FROM dm_members WHERE user_id=?) GROUP BY channel_id`, me, me);
@@ -616,7 +618,7 @@ export class Hub extends DurableObject {
         this.run('INSERT OR IGNORE INTO members(guild_id,user_id,joined_at) VALUES(?,?,?)', g.id, me, now());
         this.broadcastGuild(g.id);
         this.broadcastUser(me);
-        for (const uid of this.guildUsers(g.id)) { const o = this.userById(uid); this.toUsers([me], 'user:update', { ...this.pub(o), online: this.online(uid) }); }
+        for (const uid of this.guildUsers(g.id)) { const o = this.userById(uid); this.toUsers([me], 'user:update', this.userOut(o)); }
         return { guild: this.guildOut(g) };
       }
       case 'guild:update': {
@@ -686,7 +688,7 @@ export class Hub extends DurableObject {
       case 'user:find': {
         const u = this.one('SELECT * FROM users WHERE username=?', clean(d.username, 32).trim().toLowerCase().replace(/^@/, ''));
         if (!u) fail('No one with that username');
-        return { user: { ...this.pub(u), online: this.online(u.id) } };
+        return { user: this.userOut(u) };
       }
       case 'profile:update': {
         if (d.displayName !== undefined) this.run('UPDATE users SET display_name=? WHERE id=?', clean(d.displayName, 32).trim() || 'user', me);
@@ -798,7 +800,7 @@ export class Hub extends DurableObject {
         for (const x of [me, ...ids]) this.run('INSERT INTO dm_members VALUES(?,?)', c.id, x);
         const out = this.dmOut(c);
         this.toUsers(ids, 'dm:update', out);
-        for (const x of [me, ...ids]) { const u = this.userById(x); this.toUsers([me, ...ids], 'user:update', { ...this.pub(u), online: this.online(x) }); }
+        for (const x of [me, ...ids]) { const u = this.userById(x); this.toUsers([me, ...ids], 'user:update', this.userOut(u)); }
         this.systemMsg(c, me, 'created the group');
         return { dm: out };
       }
@@ -822,7 +824,7 @@ export class Hub extends DurableObject {
         const out = this.dmOut(c);
         this.toChannel(c, 'dm:update', out);
         const all = this.channelUsers(c);
-        for (const x of all) { const u = this.userById(x); this.toUsers(all, 'user:update', { ...this.pub(u), online: this.online(x) }); }
+        for (const x of all) { const u = this.userById(x); this.toUsers(all, 'user:update', this.userOut(u)); }
         if (added.length) this.systemMsg(c, me, `added ${added.map((x) => this.userById(x).display_name).join(', ')}`);
         return { dm: out };
       }
@@ -1032,6 +1034,13 @@ export class Hub extends DurableObject {
         this.run('UPDATE members SET timeout_until=? WHERE guild_id=? AND user_id=?', mins ? now() + mins * 60000 : null, gid, uid);
         if (mins) for (const s of this.socks()) if (s.a.uid === uid && s.a.voice?.guildId === gid) { this.leaveVoice(s.ws); this.send(s.ws, 'voice:kicked', { reason: 'timeout' }); }
         this.broadcastGuild(gid); this.pushVoice(gid); return;
+      }
+      case 'activity:set': {
+        const cur = ws.deserializeAttachment(); const g = d.game && typeof d.game === 'object' ? d.game : null;
+        const next = g ? { type: 'playing', name: clean(g.name, 80).trim(), since: Math.min(now(), Number(g.since) || now()) } : null;
+        if (next && !next.name) return;
+        if (JSON.stringify(cur.activity || null) === JSON.stringify(next)) return;
+        cur.activity = next; ws.serializeAttachment(cur); this.broadcastUser(me); return;
       }
       case 'effect': {
         const c = this.channelAccess(me, d.channelId); if (!c) return;

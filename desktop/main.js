@@ -139,6 +139,41 @@ ipcMain.handle('hotkeys:set', (_e, map) => {
   }
   return { mode: 'shortcut', ptt: false, mouse: false };
 });
+// Clips: hand the page the main screen so it can keep a rolling recording without the share picker
+ipcMain.handle('clip:screen', async () => { try { const s = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } }); return s[0]?.id || null; } catch { return null; } });
+
+// Game activity (Windows): look for a running game every 20s and tell the page
+const { execFile } = require('child_process');
+const GAME_DIRS = [/[\\/]steamapps[\\/]common[\\/]([^\\/]+)/i, /[\\/]Epic Games[\\/]([^\\/]+)/i, /[\\/]Riot Games[\\/]([^\\/]+)/i, /[\\/]XboxGames[\\/]([^\\/]+)/i,
+  /[\\/]Ubisoft Game Launcher[\\/]games[\\/]([^\\/]+)/i, /[\\/]EA Games[\\/]([^\\/]+)/i, /[\\/]GOG Galaxy[\\/]Games[\\/]([^\\/]+)/i, /[\\/]Rockstar Games[\\/]([^\\/]+)/i, /[\\/](?:Program Files[^\\/]*)[\\/]((?:Call of Duty|Overwatch|Diablo[^\\/]*|World of Warcraft|Hearthstone|Minecraft[^\\/]*))/i];
+const KNOWN = { robloxplayerbeta: 'Roblox', 'minecraft.windows': 'Minecraft', 'fortniteclient-win64-shipping': 'Fortnite', 'valorant-win64-shipping': 'VALORANT', 'league of legends': 'League of Legends',
+  r5apex: 'Apex Legends', r5apex_dx12: 'Apex Legends', cs2: 'Counter-Strike 2', gta5: 'GTA V', gta5_enhanced: 'GTA V', rocketleague: 'Rocket League', overwatch: 'Overwatch 2', 'cod': 'Call of Duty', destiny2: 'Destiny 2',
+  eldenring: 'Elden Ring', dota2: 'Dota 2', rainbowsix: 'Rainbow Six Siege', rainbowsix_vulkan: 'Rainbow Six Siege', 'marvel-win64-shipping': 'Marvel Rivals', 'fallguys_client_game': 'Fall Guys', 'among us': 'Among Us',
+  'deadbydaylight-win64-shipping': 'Dead by Daylight', 'rdr2': 'Red Dead Redemption 2', 'cyberpunk2077': 'Cyberpunk 2077', 'terraria': 'Terraria', 'stardew valley': 'Stardew Valley', 'osu!': 'osu!', 'lethal company': 'Lethal Company',
+  'palworld-win64-shipping': 'Palworld', 'helldivers2': 'Helldivers 2', 'thefinals': 'THE FINALS', 'repo': 'R.E.P.O.', 'phasmophobia': 'Phasmophobia', 'warframe.x64': 'Warframe', 'pubg': 'PUBG', 'tslgame': 'PUBG', 'genshinimpact': 'Genshin Impact' };
+const SKIP_EXE = /launcher|crash|helper|update|setup|install|unins|cef|webhelper|easyanticheat|eac|beservice|battleye|overlay|redist|vc_|dxsetup|socialclub|bootstrap|service|server|reporter|subprocess|unitycrash|^steam$/i;
+const SKIP_DIR = /^(launcher|riot client|steamworks shared|directx|epic online services|common redist|epic games launcher|vcredist)$/i;
+let lastGame = null;
+const pretty = (x) => x.replace(/[_]+/g, ' ').replace(/\s+/g, ' ').trim();
+function scanGames() {
+  if (process.platform !== 'win32' || !win) return;
+  const cmd = "Get-Process | ForEach-Object { \"$($_.ProcessName)|$($_.Path)|$($_.WorkingSet64)\" }";
+  execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', cmd], { windowsHide: true, timeout: 12000, maxBuffer: 8e6 }, (err, out) => {
+    if (err) return;
+    let best = null;
+    for (const line of String(out).split(/\r?\n/)) {
+      const [name = '', p = '', ws = '0'] = line.split('|'); const n = name.toLowerCase(); const mem = +ws || 0;
+      let game = KNOWN[n] || null;
+      if (!game && p && !SKIP_EXE.test(n)) { for (const re of GAME_DIRS) { const m = re.exec(p); if (m && !SKIP_DIR.test(m[1])) { game = pretty(m[1]); break; } } if (game && mem < 120e6) game = null; }
+      if (game && (!best || mem > best.mem)) best = { game, mem };
+    }
+    const g = best?.game || null;
+    if (g !== lastGame) { lastGame = g; win?.webContents.send('game', g); }
+  });
+}
+ipcMain.on('game:get', (e) => { e.returnValue = lastGame; });
+app.whenReady().then(() => { if (process.platform === 'win32') { setTimeout(scanGames, 5000); setInterval(scanGames, 20000); } });
+
 app.on('will-quit', () => { globalShortcut.unregisterAll(); try { hook?.uIOhook.stop(); } catch {} });
 
 function createTray() {

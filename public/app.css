@@ -939,3 +939,28 @@ hr.s{border:0;border-top:1px solid var(--line);margin:18px 0}
   .cRow [data-a=stickerPop]{display:none}
   .toGrid{grid-template-columns:1fr 1fr}
 }
+
+/* ===================== clips ===================== */
+.clipCard{position:fixed;right:18px;bottom:96px;width:min(360px,calc(100vw - 24px));background:var(--bg1);border:1px solid var(--line);border-radius:16px;box-shadow:0 20px 60px #000c;z-index:60;padding:12px;display:flex;flex-direction:column;gap:10px;animation:popIn .2s ease-out}
+.ccHead{display:flex;align-items:center;gap:8px}.ccHead svg{width:18px;height:18px;color:var(--acc)}
+.ccHead b{font-size:15px}.ccHead span{flex:1;color:var(--ink3);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.clipCard video{width:100%;aspect-ratio:16/9;background:#000;border-radius:10px;object-fit:contain}
+.ccActs{display:flex;gap:8px}.ccActs .btn{flex:1}
+.stageBar button.clipRec{background:#ff3b4f22;color:#ff5468;position:relative}
+.stageBar button.clipRec::after{content:"";position:absolute;top:8px;right:8px;width:8px;height:8px;border-radius:50%;background:#ff3b4f;box-shadow:0 0 6px #ff3b4f;animation:decoPulse 1.4s ease-in-out infinite}
+.clipAtt{position:relative}
+.clipTag{position:absolute;top:8px;left:8px;z-index:2;display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:800;background:#000b;color:#fff;padding:3px 9px;border-radius:99px;pointer-events:none}
+.clipTag svg{width:14px;height:14px}
+.keyCap.sm{font-size:12px;padding:1px 7px;display:inline-block}
+.tabTitle svg{width:18px;height:18px;vertical-align:-3px}
+@media(max-width:700px){.clipCard{right:0;left:0;bottom:0;width:100%;border-radius:20px 20px 0 0;padding-bottom:calc(12px + env(safe-area-inset-bottom))}}
+
+/* ===================== game activity ===================== */
+.actLine{display:inline-flex;align-items:center;gap:5px;color:var(--ink2)}
+.actLine svg{width:14px;height:14px;color:var(--acc);flex:none}
+.actLine b{color:var(--ink);font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pcAct{margin:10px 0;background:color-mix(in srgb,var(--bg0) 60%,transparent);border-radius:10px;padding:10px 12px}
+.pcAct .pk{font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.05em;color:var(--ink3);margin-bottom:6px}
+.pcAct .pr{display:flex;gap:10px;align-items:center}
+.pcAct .pr>svg{width:36px;height:36px;padding:7px;border-radius:10px;background:var(--acc);color:var(--accInk);flex:none}
+.pcAct b{display:block;font-size:14px}.pcAct span{font-size:12px;color:var(--ink2)}
