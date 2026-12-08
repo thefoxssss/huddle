@@ -236,7 +236,7 @@ function applyLook() {
 let syncT = 0;
 function syncSettings() {
   clearTimeout(syncT);
-  syncT = setTimeout(() => { if (socket?.connected) api('settings:save', { settings: { look: LOOK, prefs: { notifyAll: prefs.notifyAll, sounds: prefs.sounds, noise: prefs.noise, outVol: prefs.outVol, sbVol: prefs.sbVol, notifSound: prefs.notifSound, notifVol: prefs.notifVol, shareQ: prefs.shareQ, camQ: prefs.camQ, shareAudio: prefs.shareAudio, keys: prefs.keys, pttOnly: prefs.pttOnly, showGame: prefs.showGame, clipAlways: prefs.clipAlways, groupClips: prefs.groupClips, voiceClip: prefs.voiceClip } } }); }, 800);
+  syncT = setTimeout(() => { if (socket?.connected) api('settings:save', { settings: { look: LOOK, prefs: { notifyAll: prefs.notifyAll, sounds: prefs.sounds, noise: prefs.noise, outVol: prefs.outVol, sbVol: prefs.sbVol, notifSound: prefs.notifSound, notifVol: prefs.notifVol, shareQ: prefs.shareQ, camQ: prefs.camQ, shareAudio: prefs.shareAudio, keys: prefs.keys, pttOnly: prefs.pttOnly, showGame: prefs.showGame, clipAlways: prefs.clipAlways, groupClips: prefs.groupClips, voiceClip: prefs.voiceClip, upMbps: prefs.upMbps } } }); }, 800);
 }
 function saveLook() { LS.set('huddle_look', LOOK); applyLook(); applySizes(); syncSettings(); }
 applyLook();
@@ -1698,6 +1698,7 @@ async function settingsModal(tab = settingsTab) {
       <p style="color:var(--ink3);font-size:13px;margin-top:-6px">Tip: click a friend in a voice channel to turn them up to 300% or down.</p>
       <label class="field"><span>Camera quality</span><select class="input" id="sCamQ">${Object.entries(CAM_Q).map(([k, q]) => `<option value="${k}" ${(prefs.camQ || '720p') === k ? 'selected' : ''}>${q.label}</option>`).join('')}</select></label>
       <label class="check" style="margin:-4px 0 14px"><input type="checkbox" id="sShareAudio" ${prefs.shareAudio !== false ? 'checked' : ''}> Share computer sound when I screen share</label>
+      <label class="field"><span>Your internet upload speed</span><select class="input" id="sUp">${[[3, 'Slow (3 Mbps)'], [8, 'Normal (8 Mbps)'], [20, 'Fast (20 Mbps)'], [50, 'Very fast (50+ Mbps)']].map(([v, l]) => `<option value="${v}" ${(prefs.upMbps || 8) === v ? 'selected' : ''}>${l}</option>`).join('')}</select><small class="muted">Video is split between everyone in the call so voice never gets choppy. Pick lower if friends hear you robotic.</small></label>
       <label class="field"><span>Screen share quality</span><select class="input" id="sShare">${Object.entries(SHARE_Q).map(([k, q]) => `<option value="${k}" ${(prefs.shareQ || '1080p30') === k ? 'selected' : ''}>${q.label}</option>`).join('')}</select></label>
       <hr class="s"><button class="btn ghost" data-a="micTest">Test my mic</button><div class="meter"><i id="micLvl"></i></div>
       <p style="color:var(--ink3);font-size:13px">${devs.some((d) => d.label) ? '' : 'Device names show up after you allow mic access once.'}</p>`;
@@ -1746,6 +1747,7 @@ async function settingsModal(tab = settingsTab) {
     $('#sOut', w).oninput = (e) => { prefs.outVol = e.target.value / 100; $('#outV').textContent = e.target.value + '%'; applyVolumes(); savePrefs(); };
     $('#sSb', w).oninput = (e) => { prefs.sbVol = e.target.value / 100; $('#sbV').textContent = e.target.value + '%'; sbApply(); savePrefs(); };
     $('#sShare', w).onchange = (e) => { prefs.shareQ = e.target.value; savePrefs(); toast('Applies next time you share'); };
+    $('#sUp', w).onchange = (e) => { prefs.upMbps = +e.target.value; savePrefs(); retuneAll(); toast('Saved'); };
     $('#sCamQ', w).onchange = (e) => { prefs.camQ = e.target.value; savePrefs(); if (V.cam) { stopCam(); startCam(); } };
     $('#sShareAudio', w).onchange = (e) => { prefs.shareAudio = e.target.checked; savePrefs(); };
   } else if (tab === 'notif') {
@@ -2102,23 +2104,55 @@ function createPeer(sid, uid) {
         } catch { a.muted = false; }
         applyOutput(); applyVolumes(); a.play().catch(() => {});
       }
+      try { const rc = pc.getReceivers().find((r) => r.track === track); if (rc && 'jitterBufferTarget' in rc) rc.jitterBufferTarget = 60; } catch {}
       if (!V.meters.has(uid + ':' + st.id)) { meter(uid, st, st.id); p.meterKeys.push(uid + ':' + st.id); }
     }
     track.onunmute = () => renderStage();
     st.onremovetrack = () => renderStage();
     renderStage();
   };
+  p.born = Date.now(); p.fails = 0;
   pc.onconnectionstatechange = () => {
-    const st = pc.connectionState;
-    if (st === 'failed') { pc.restartIce?.(); if (!p.warned) { p.warned = true; toast(`Couldn't connect audio/video with ${user(uid).displayName}. Retrying…`, 5000); } }
-    if (st === 'connected') { p.warned = false; for (const [tid, sd] of p.senders) { const tr = sd.track; if (tr) tuneSender(sd, tr); } }
+    const st = pc.connectionState; clearTimeout(p.discT);
+    if (st === 'disconnected') p.discT = setTimeout(() => { if (V.peers.get(sid) === p && pc.connectionState !== 'connected') { p.fails++; pc.restartIce?.(); } }, 2500);
+    if (st === 'failed') { p.fails++; if (p.fails >= 3) return resetPeer(p, 'failed'); pc.restartIce?.(); if (!p.warned) { p.warned = true; toast(`Reconnecting to ${user(uid).displayName}…`, 4000); } }
+    if (st === 'connected') { p.warned = false; p.fails = 0; p.upAt = Date.now(); for (const sd of p.senders.values()) if (sd.track) tuneSender(sd, sd.track); }
     renderStage();
   };
   for (const s of localStreams()) for (const t of s.getTracks()) { const sd = pc.addTrack(t, s); p.senders.set(t.id, sd); tuneSender(sd, t, pc); }
+  setTimeout(retuneAll, 0);
   return p;
 }
+// Tear down and rebuild one friend's connection (both sides do it) when it's stuck
+function resetPeer(p, why) {
+  if (!V.channelId || V.peers.get(p.sid) !== p) return;
+  if (Date.now() - (p.resetAt || 0) < 8000) return;
+  console.warn('voice: rebuilding connection to', p.uid, why);
+  sig(p.sid, { reset: true }); const { sid, uid } = p; closePeer(sid); const np = createPeer(sid, uid); np.resetAt = Date.now();
+}
+// Every 4s: check that audio is really arriving from each friend; if it stopped, fix the connection
+setInterval(async () => {
+  if (!V.channelId) return;
+  for (const p of [...V.peers.values()]) {
+    const pc = p.pc; const st = pc.connectionState;
+    if ((st === 'new' || st === 'connecting') && Date.now() - p.born > 15000) { resetPeer(p, 'stuck connecting'); continue; }
+    if (st !== 'connected') continue;
+    let pk = 0; try { (await pc.getStats()).forEach((r) => { if (r.type === 'inbound-rtp' && r.kind === 'audio') pk += r.packetsReceived || 0; }); } catch { continue; }
+    if (!p.audio.size || (!p.lastPk && pk === 0)) continue; // they have no mic yet: nothing to check
+    if (pk > (p.lastPk ?? -1)) { p.lastPk = pk; p.stall = 0; continue; }
+    if (Date.now() - (p.upAt || 0) < 6000) continue;
+    p.stall = (p.stall || 0) + 1;
+    if (p.stall === 2) { console.warn('voice: no audio from', p.uid, '- restarting ICE'); pc.restartIce?.(); }
+    if (p.stall >= 4) {
+      const h = (V.heal ||= {}); const k = p.uid; const rec = (h[k] || []).filter((t) => Date.now() - t < 120000);
+      if (rec.length >= 2) { p.stall = 0; p.lastPk = pk; continue; } // tried twice already: their mic is probably just off/unplugged
+      h[k] = [...rec, Date.now()]; resetPeer(p, 'no audio');
+    }
+  }
+}, 4000);
 function closePeer(sid) {
   const p = V.peers.get(sid); if (!p) return;
+  clearTimeout(p.discT); setTimeout(retuneAll, 0);
   try { p.pc.close(); } catch {}
   for (const a of p.audio.values()) { a.srcObject = null; a.remove(); }
   for (const { g, src } of (p.gains || new Map()).values()) { try { src.disconnect(); g.disconnect(); } catch {} }
@@ -2127,6 +2161,7 @@ function closePeer(sid) {
 }
 async function onSignal({ from, userId, data }) {
   if (!V.channelId) return;
+  if (data.reset) { const cur = V.peers.get(from); if (cur && Date.now() - (cur.resetAt || 0) < 3000) return; closePeer(from); const np = createPeer(from, userId); np.resetAt = Date.now(); return; }
   const p = V.peers.get(from) || createPeer(from, userId);
   const pc = p.pc;
   try {
@@ -2152,19 +2187,31 @@ function preferCodecs(pc, sender) {
     tr.setCodecPreferences([...caps].sort((a, b) => rank(a) - rank(b)));
   } catch {}
 }
+// Everyone in a call gets their own copy of your video, so split your upload between them and always put voice first.
+const upBudget = () => (prefs.upMbps || 8) * 1e6;
 function tuneSender(sender, track, pc) {
-  if (!sender || track.kind !== 'video') return;
-  const isScreen = V.screenStream?.getTracks().includes(track), isCam = V.camStream?.getTracks().includes(track);
-  if (!isScreen && !isCam) return;
-  if (pc) preferCodecs(pc, sender);
-  const q = isScreen ? (SHARE_Q[prefs.shareQ] || SHARE_Q['1080p30']) : { ...(CAM_Q[prefs.camQ] || CAM_Q['720p']), fps: 30 };
+  if (!sender || !track) return;
   try {
-    const prm = sender.getParameters(); prm.encodings = prm.encodings?.length ? prm.encodings : [{}];
-    Object.assign(prm.encodings[0], { maxBitrate: q.br, maxFramerate: q.fps, scaleResolutionDownBy: 1, priority: 'high', networkPriority: 'high' });
-    prm.degradationPreference = isScreen ? (q.fps >= 60 ? 'balanced' : 'maintain-resolution') : 'maintain-resolution';
+    const prm = sender.getParameters(); if (!prm.encodings?.length) return;
+    const e = prm.encodings[0];
+    if (track.kind === 'audio') {
+      const isShare = !!V.screenStream?.getTracks().includes(track);
+      Object.assign(e, { priority: 'high', networkPriority: 'high', maxBitrate: isShare ? 128000 : 64000 });
+      sender.setParameters(prm).catch(() => {}); return;
+    }
+    const isScreen = !!V.screenStream?.getTracks().includes(track), isCam = !!V.camStream?.getTracks().includes(track);
+    if (!isScreen && !isCam) return;
+    if (pc) preferCodecs(pc, sender);
+    const q = isScreen ? (SHARE_Q[prefs.shareQ] || SHARE_Q['1080p30']) : { ...(CAM_Q[prefs.camQ] || CAM_Q['720p']), fps: 30 };
+    const n = Math.max(1, V.peers.size);
+    const part = isScreen ? (V.cam ? 0.7 : 0.85) : (V.screen ? 0.15 : 0.6);
+    Object.assign(e, { maxBitrate: Math.max(250000, Math.min(q.br, Math.floor(upBudget() * part / n))), maxFramerate: q.fps, scaleResolutionDownBy: 1,
+      priority: isScreen ? 'medium' : 'low', networkPriority: isScreen ? 'medium' : 'low' });
+    prm.degradationPreference = isScreen ? (q.fps >= 60 ? 'maintain-framerate' : 'balanced') : 'balanced';
     sender.setParameters(prm).catch(() => {});
   } catch {}
 }
+function retuneAll() { for (const p of V.peers.values()) for (const sd of p.senders.values()) if (sd.track) tuneSender(sd, sd.track); }
 function addLocal(stream) { for (const p of V.peers.values()) for (const t of stream.getTracks()) { const sd = p.pc.addTrack(t, stream); p.senders.set(t.id, sd); tuneSender(sd, t, p.pc); } }
 function removeLocal(stream) {
   for (const p of V.peers.values()) for (const t of stream.getTracks()) { const s = p.senders.get(t.id); if (s) { try { p.pc.removeTrack(s); } catch {} p.senders.delete(t.id); } }
@@ -2200,6 +2247,29 @@ function audioCtx() {
   return actx;
 }
 document.addEventListener('pointerdown', () => { if (actx?.state === 'suspended') actx.resume().catch(() => {}); });
+// If the speakers/headset change or Windows pauses audio, get friends' voices playing again
+function rebuildAudio() {
+  const old = actx; actx = null; master = null; audioCtx();
+  for (const p of V.peers.values()) {
+    for (const [sid, gg] of (p.gains || new Map())) {
+      try { gg.src.disconnect(); gg.g.disconnect(); } catch {}
+      const st = p.streams.get(sid); if (!st) continue;
+      try { const src = actx.createMediaStreamSource(st); const g = actx.createGain(); src.connect(g).connect(master); p.gains.set(sid, { g, src }); } catch {}
+    }
+    for (const k of p.meterKeys) V.meters.delete(k); p.meterKeys = [];
+    for (const [sid, st] of p.streams) if (st.getAudioTracks().length) { meter(p.uid, st, sid); p.meterKeys.push(p.uid + ':' + sid); }
+  }
+  if (V.mic) meter(S.me.id, V.mic);
+  applyVolumes(); applyOutput(); try { old?.close(); } catch {}
+}
+let audioBad = 0;
+setInterval(() => {
+  if (!V.channelId || !actx) return;
+  if (actx.state === 'running') { audioBad = 0; return; }
+  audioBad++; actx.resume().catch(() => {});
+  if (audioBad >= 3) { console.warn('voice: audio output stuck (' + actx.state + '), rebuilding'); audioBad = 0; rebuildAudio(); }
+}, 2000);
+navigator.mediaDevices?.addEventListener?.('devicechange', () => { if (!V.channelId) return; setTimeout(() => { applyOutput(); actx?.resume().catch(() => {}); }, 500); });
 function applyVolumes() {
   if (master) master.gain.value = prefs.outVol ?? 1;
   for (const p of V.peers.values()) {
@@ -2997,12 +3067,12 @@ function clipSource() {
 function clipStop() {
   for (const sl of CLIP.slots) { sl.dead = true; try { sl.mr?.state !== 'inactive' && sl.mr.stop(); } catch {} }
   CLIP.slots = []; for (const n of CLIP.mixNodes) { try { n.disconnect(); } catch {} } CLIP.mixNodes = [];
-  try { master?.disconnect(CLIP.dest); } catch {} CLIP.dest = null; CLIP.key = null; CLIP.stream = null; CLIP.label = null;
+  try { master?.disconnect(CLIP.dest); } catch {} CLIP.dest = null; CLIP.vclone?.stop(); CLIP.vclone = null; CLIP.key = null; CLIP.stream = null; CLIP.label = null;
 }
 function clipStartSlot(sl) {
   if (!CLIP.stream || sl.dead) return;
   const type = clipMime(); let mr;
-  try { mr = new MediaRecorder(CLIP.stream, { ...(type ? { mimeType: type } : {}), videoBitsPerSecond: 3500000, audioBitsPerSecond: 128000 }); } catch (e) { console.warn('clip recorder', e); return; }
+  try { mr = new MediaRecorder(CLIP.stream, { ...(type ? { mimeType: type } : {}), videoBitsPerSecond: 2500000, audioBitsPerSecond: 128000 }); } catch (e) { console.warn('clip recorder', e); return; }
   sl.mr = mr; sl.chunks = []; sl.start = Date.now(); sl.type = mr.mimeType || type || 'video/webm';
   mr.ondataavailable = (e) => { if (e.data.size) sl.chunks.push(e.data); };
   mr.onstop = () => { const done = sl.onDone; sl.onDone = null; const chunks = sl.chunks, start = sl.start, t = sl.type; if (!sl.dead) clipStartSlot(sl); done?.(chunks, start, t); };
@@ -3015,7 +3085,9 @@ function clipBuild(src) {
   const add = (stream) => { if (!stream?.getAudioTracks().length) return; const n = ctx.createMediaStreamSource(new MediaStream(stream.getAudioTracks())); n.connect(dest); CLIP.mixNodes.push(n); };
   if (V.mic && !V.muted) add(V.mic);
   if (src.sys) add(src.video);
-  CLIP.stream = new MediaStream([...src.video.getVideoTracks(), ...dest.stream.getAudioTracks()]);
+  let vt = src.video.getVideoTracks()[0];
+  if (src.key !== 'desk' && !src.key.startsWith('peer:')) { vt = vt.clone(); vt.applyConstraints({ width: { max: 1280 }, height: { max: 720 }, frameRate: { max: 30 } }).catch(() => {}); CLIP.vclone = vt; }
+  CLIP.stream = new MediaStream([vt, ...dest.stream.getAudioTracks()]);
   CLIP.key = src.key; CLIP.label = src.label;
   const a = { dead: false }, b = { dead: false }; CLIP.slots = [a, b];
   clipStartSlot(a); setTimeout(() => clipStartSlot(b), CLIP_SPAN / 2);
@@ -3026,7 +3098,7 @@ async function clipDeskEnsure() {
   if (CLIP.desk || CLIP.starting) return; CLIP.starting = true;
   try {
     const id = await desk.clipScreenId(); if (!id) return;
-    const mand = { chromeMediaSource: 'desktop', chromeMediaSourceId: id, maxWidth: 1920, maxHeight: 1080, maxFrameRate: 30 };
+    const mand = { chromeMediaSource: 'desktop', chromeMediaSourceId: id, maxWidth: 1280, maxHeight: 720, maxFrameRate: 30 };
     try { CLIP.desk = await navigator.mediaDevices.getUserMedia({ audio: { mandatory: { chromeMediaSource: 'desktop' } }, video: { mandatory: mand } }); }
     catch { CLIP.desk = await navigator.mediaDevices.getUserMedia({ audio: false, video: { mandatory: mand } }); }
   } catch (e) { console.warn('clip capture', e); } finally { CLIP.starting = false; }
