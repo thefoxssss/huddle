@@ -668,3 +668,13 @@ hr.s{border:0;border-top:1px solid var(--line);margin:18px 0}
 .gcGrid .g{cursor:pointer}
 #gcQ{margin-top:10px}
 @media(max-width:600px){.mediaRow{grid-template-columns:52px 1fr}.mediaRow .btnRow{grid-column:1/-1}}
+/* optional email */
+.forgot{background:none;border:0;color:var(--ink2);font:inherit;font-size:13px;cursor:pointer;margin:6px auto 0;display:block;text-decoration:underline}
+.forgot:hover{color:var(--ink)}
+.emH{margin:0 0 4px;font-size:15px;display:flex;align-items:center;gap:8px}
+.emH .pill{font-size:11px;font-weight:600;padding:2px 8px;border-radius:99px;background:var(--bg3);color:var(--ink2)}
+.emRow{display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:space-between}
+.emRow .input{flex:1;min-width:200px}
+.emRow .ok{color:#3ddc97;font-size:13px;font-weight:600}
+.emRm{display:flex;gap:10px;margin-top:10px}.emRm.hidden{display:none}
+#resetForm .switch button{background:none;border:0;color:var(--accent);font:inherit;cursor:pointer;padding:0}

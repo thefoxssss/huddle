@@ -866,7 +866,38 @@ function setAuthMode(m) {
   $('#aPass').autocomplete = reg ? 'new-password' : 'current-password';
   $('#aSwitch').innerHTML = reg ? 'Already have an account? <button type="button">Sign in</button>' : 'New here? <button type="button">Create an account</button>';
   $('#aErr').textContent = '';
+  $('#aForgot').classList.toggle('hidden', reg || !CONFIG.email);
 }
+// Forgot password: only works for accounts that added a verified email
+let resetSent = false;
+function showReset(on) {
+  $('#authForm').classList.toggle('hidden', on); $('#resetForm').classList.toggle('hidden', !on);
+  resetSent = false; $('#rStep2').classList.add('hidden'); $('#rResend').classList.add('hidden'); $('#rGo').textContent = 'Send code'; $('#rErr').textContent = '';
+  if (on) { $('#rWho').value = $('#aUser').value; $('#rWho').focus(); }
+}
+async function resetPost(path, body) {
+  const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const j = await r.json(); if (!r.ok) throw new Error(j.error || 'Something went wrong'); return j;
+}
+async function resetSend() {
+  await resetPost('/api/reset/start', { who: $('#rWho').value });
+  resetSent = true; $('#rStep2').classList.remove('hidden'); $('#rResend').classList.remove('hidden'); $('#rGo').textContent = 'Reset password';
+  $('#rSub').textContent = "If that account has a verified email, a code is on its way (check spam too). No email on the account? Then it can't be reset this way, so make a new account."; $('#rCode').focus();
+}
+$('#aForgot').onclick = () => showReset(true);
+$('#rBack').onclick = () => showReset(false);
+$('#rResend').onclick = async () => { $('#rErr').textContent = ''; try { await resetSend(); toast('Sent another code'); } catch (e) { $('#rErr').textContent = e.message; } };
+$('#resetForm').addEventListener('submit', async (e) => {
+  e.preventDefault(); $('#rGo').disabled = true; $('#rErr').textContent = '';
+  try {
+    if (!resetSent) await resetSend();
+    else {
+      const j = await resetPost('/api/reset/finish', { who: $('#rWho').value, code: $('#rCode').value, password: $('#rPass').value });
+      token = j.token; LS.set('huddle_token', token); showReset(false); $('#auth').classList.add('hidden'); toast('Password changed. You\'re signed in.'); start();
+    }
+  } catch (err) { $('#rErr').textContent = err.message; }
+  $('#rGo').disabled = false;
+});
 $('#aSwitch').addEventListener('click', (e) => { if (e.target.tagName === 'BUTTON') setAuthMode(authMode === 'login' ? 'register' : 'login'); });
 $('#authForm').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -884,8 +915,8 @@ $('#authForm').addEventListener('submit', async (e) => {
 function logout() {
   if (V.channelId) leaveVoice();
   token = null; LS.set('huddle_token', null);
-  socket?.disconnect(); socket = null; S = null;
-  showAuth();
+  socket?.disconnect(); socket = null; S = null; closeModal?.();
+  authMode = 'login'; showAuth();
 }
 
 // ---------------- connect ----------------
@@ -901,7 +932,7 @@ function start() {
     const first = !S;
     const keepView = S?.view;
     S = {
-      me: r.me, users: new Map(r.users.map((u) => [u.id, u])), guilds: new Map(r.guilds.map((g) => [g.id, g])),
+      me: r.me, account: r.account || {}, users: new Map(r.users.map((u) => [u.id, u])), guilds: new Map(r.guilds.map((g) => [g.id, g])),
       dms: new Map(r.dms.map((d) => [d.id, d])), voice: r.voice || {}, gifs: r.gifs || [], readState: r.readState || {}, lastMessage: r.lastMessage || {},
       mentions: LS.get('huddle_mentions', {}), msgs: {}, typing: {}, drafts: S?.drafts || {}, calls: {}, view: keepView || LS.get('huddle_view', { home: true }),
       showMembers: LS.get('huddle_members', true),
@@ -1529,6 +1560,21 @@ async function loadGifCats() {
 function pickFiles(accept, multiple, cb) { const i = document.createElement('input'); i.type = 'file'; i.accept = accept; i.multiple = multiple; i.onchange = () => cb([...i.files]); i.click(); }
 
 // ---------------- modals ----------------
+// Optional email: only used to reset a forgotten password
+let emailStep = null; // null | 'enter' | 'code'
+function emailSectionHtml() {
+  const a = S.account || {};
+  const head = '<h4 class="emH">Email <span class="pill">optional</span></h4><p class="muted" style="margin:0 0 10px">Only used so you can reset your password if you forget it. Friends never see it.</p>';
+  if (!a.emailReady) return head + '<p class="muted">Email isn\'t set up on this server yet.</p>';
+  if (a.email && !emailStep) return head + `<div class="emRow"><span>✉️ <b>${esc(a.email)}</b> <span class="ok">✓ verified</span></span><div class="btnRow"><button class="btn ghost sm" data-a="emailChange">Change</button><button class="btn ghost sm" data-a="emailRemove">Remove</button></div></div>
+    <div class="emRm hidden"><input class="input" type="password" id="emPw" placeholder="Your password to confirm" autocomplete="current-password"><button class="btn danger sm" data-a="emailRemoveGo">Remove email</button></div>`;
+  if (emailStep === 'code') return head + `<p style="margin:0 0 8px">We sent a 6-digit code to <b>${esc(S.pendingEmail || '')}</b>. Check spam too.</p><div class="emRow"><input class="input" id="emCode" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="123456"><div class="btnRow"><button class="btn sm" data-a="emailVerify">Verify</button><button class="btn ghost sm" data-a="emailSend">Resend</button><button class="btn ghost sm" data-a="emailCancel">Cancel</button></div></div>`;
+  return head + `<div class="emRow"><input class="input" id="emNew" type="email" autocomplete="email" placeholder="you@example.com" value="${esc(S.pendingEmail || '')}"><div class="btnRow"><button class="btn sm" data-a="emailSend">Send code</button>${a.email ? '<button class="btn ghost sm" data-a="emailCancel">Cancel</button>' : ''}</div></div>`;
+}
+function bindEmailSection(w) {
+  $('#emNew', w)?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); A.emailSend(); } });
+  $('#emCode', w)?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); A.emailVerify(); } });
+}
 function modal(html, cls = '') { closeModal(); const w = document.createElement('div'); w.className = 'modalWrap'; w.innerHTML = `<div class="modal ${cls}">${html}</div>`; w.addEventListener('mousedown', (e) => { if (e.target === w) closeModal(); }); document.body.append(w); const f = $('input,textarea', w); f?.focus(); return w; }
 function closeModal() { $$('.modalWrap').forEach((m) => { m._onClose?.(); m.remove(); }); }
 function guildModal(tab = 'create') {
@@ -1616,6 +1662,7 @@ async function settingsModal(tab = settingsTab) {
       <label class="field"><span>Status</span><input class="input" id="pfStatus" maxlength="80" value="${esc(me.status || '')}" placeholder="Playing something? Busy?"></label>
       <label class="field"><span>Name color</span><div class="swatches">${['#5865f2', '#eb459e', '#3ddc97', '#fee75c', '#ff5468', '#faa61a', '#00b0f4', '#9b59b6', '#e67e22', '#e8eaf0'].map((c) => `<button type="button" class="sw ${me.color === c ? 'on' : ''}" style="background:${c}" data-a="pickColor" data-c="${c}" title="${c}"></button>`).join('')}</div></label>
       <button class="btn">Save profile</button></form><hr class="s">
+      ${emailSectionHtml()}<hr class="s">
       <form id="pwForm"><label class="field"><span>Current password</span><input class="input" type="password" id="pwOld" autocomplete="current-password"></label>
       <label class="field"><span>New password</span><input class="input" type="password" id="pwNew" autocomplete="new-password"></label><button class="btn ghost">Change password</button></form>
       <hr class="s"><p style="color:var(--ink2);font-size:14px;margin:0 0 10px">Signed in as <b>@${esc(me.username)}</b></p><button class="btn danger" data-a="logout">Log out</button>`;
@@ -1655,6 +1702,7 @@ async function settingsModal(tab = settingsTab) {
   if (tab === 'keys') { const k = $('#kPtt', w); if (k) k.onchange = (e) => { prefs.pttOnly = e.target.checked; savePrefs(); applyPtt(); }; }
   if (tab === 'account') {
     $('#pfForm', w).onsubmit = async (e) => { e.preventDefault(); const r = await call('profile:update', { displayName: $('#pfName').value, status: $('#pfStatus').value }); if (r.user) toast('Profile saved'); };
+    bindEmailSection(w);
     $('#pwForm', w).onsubmit = async (e) => { e.preventDefault(); const r = await call('password:change', { oldPassword: $('#pwOld').value, newPassword: $('#pwNew').value }); if (!r.error) { toast('Password changed'); $('#pwOld').value = $('#pwNew').value = ''; } };
   } else if (tab === 'voice') {
     $('#sMic', w).onchange = (e) => { prefs.micId = e.target.value; savePrefs(); if (V.channelId) restartMic(); if (micTest) { stopMicTest(); startMicTest(); } };
@@ -1807,6 +1855,19 @@ const A = {
   keyRec: (el) => { recording = el.dataset.k; settingsModal('keys'); },
   keyClear: (el) => { prefs.keys[el.dataset.k] = ''; if (el.dataset.k === 'ptt') { prefs.pttOnly = false; applyPtt(); } savePrefs(); pushDesktopKeys(); settingsModal('keys'); },
   keyReset: () => { prefs.keys = { mute: 'Ctrl+Shift+M', deafen: 'Ctrl+Shift+D', ptt: '', leave: '' }; prefs.pttOnly = false; applyPtt(); savePrefs(); pushDesktopKeys(); settingsModal('keys'); },
+  emailChange: () => { emailStep = 'enter'; S.pendingEmail = ''; settingsModal('account'); },
+  emailCancel: () => { emailStep = null; S.pendingEmail = ''; settingsModal('account'); },
+  emailSend: async () => {
+    const v = $('#emNew')?.value ?? S.pendingEmail; if (!v) return toast('Type your email first');
+    const r = await call('email:set', { email: v }); if (r.error) return;
+    S.pendingEmail = v.trim(); emailStep = 'code'; toast('Code sent, check your inbox'); settingsModal('account');
+  },
+  emailVerify: async () => {
+    const r = await call('email:verify', { code: $('#emCode')?.value || '' }); if (r.error) return;
+    S.account = r; emailStep = null; S.pendingEmail = ''; toast('Email verified ✓'); settingsModal('account');
+  },
+  emailRemove: () => { $('.emRm')?.classList.remove('hidden'); $('#emPw')?.focus(); },
+  emailRemoveGo: async () => { const r = await call('email:remove', { password: $('#emPw')?.value || '' }); if (r.error) return; S.account = r; toast('Email removed'); settingsModal('account'); },
   pickColor: async (el) => { await call('profile:update', { color: el.dataset.c }); settingsModal('account'); },
   micTest: () => micTest ? stopMicTest() : startMicTest(),
   testNotif: async () => { if ('Notification' in window && Notification.permission !== 'granted') await Notification.requestPermission(); sfx.ping(); try { new Notification('Huddle', { body: 'Notifications are working 🎉', icon: '/icon.svg' }); } catch { toast('Notifications are blocked'); } },

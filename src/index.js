@@ -42,6 +42,10 @@ async function checkPw(pw, stored) {
   const again = (await hashPw(pw, unb64(salt))).split('$')[3];
   return again.length === hash.length && again === hash;
 }
+const sha = async (x) => b64(await crypto.subtle.digest('SHA-256', enc.encode(x)));
+const code6 = () => String(crypto.getRandomValues(new Uint32Array(1))[0] % 1000000).padStart(6, '0');
+const EMAIL_RE = /^[^\s@<>"']{1,64}@[a-z0-9.-]{1,190}\.[a-z]{2,24}$/i;
+const CODE_TTL = 15 * 60 * 1000;
 class UserError extends Error {}
 const fail = (m) => { throw new UserError(m); };
 
@@ -74,7 +78,8 @@ export class Hub extends DurableObject {
     for (const s of stmts.split(';').map((x) => x.trim()).filter(Boolean)) this.run(s);
     const addCol = (t, c, def) => { if (!this.all(`PRAGMA table_info(${t})`).some((r) => r.name === c)) this.run(`ALTER TABLE ${t} ADD COLUMN ${c} ${def}`); };
     addCol('users', 'banner', 'TEXT'); addCol('users', 'bio', "TEXT DEFAULT ''"); addCol('users', 'theme', 'TEXT');
-    addCol('users', 'decoration', 'TEXT'); addCol('users', 'settings', 'TEXT'); addCol('users', 'bg', 'TEXT');
+    addCol('users', 'decoration', 'TEXT'); addCol('users', 'settings', 'TEXT'); addCol('users', 'bg', 'TEXT'); addCol('users', 'email', 'TEXT'); addCol('users', 'email_verified', 'INTEGER DEFAULT 0');
+    this.run('CREATE TABLE IF NOT EXISTS email_codes (user_id INTEGER NOT NULL, kind TEXT NOT NULL, email TEXT, code TEXT NOT NULL, expires INTEGER, tries INTEGER DEFAULT 0, sent_at INTEGER, PRIMARY KEY (user_id, kind))');
     addCol('channels', 'icon', 'TEXT'); addCol('channels', 'owner_id', 'INTEGER');
     this.run('CREATE TABLE IF NOT EXISTS emojis (id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL, name TEXT NOT NULL, url TEXT NOT NULL, created_by INTEGER, created_at INTEGER, UNIQUE (guild_id, name))');
     this.run('CREATE TABLE IF NOT EXISTS sounds (id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL, name TEXT NOT NULL, url TEXT NOT NULL, emoji TEXT, created_by INTEGER, created_at INTEGER)');
@@ -173,9 +178,12 @@ export class Hub extends DurableObject {
       if (p === '/api/gifs/categories') return this.gifCategories(req);
       // KLIPY's terms require requests to come straight from each user's app, so signed-in users get the client key
       if (p === '/api/gifs/key') { if (!this.authed(req)) return json({ error: 'Not signed in' }, 401); return json(this.env.KLIPY_KEY ? { provider: 'KLIPY', key: this.env.KLIPY_KEY } : { provider: this.env.GIPHY_KEY ? 'GIPHY' : null }); }
-      if (p === '/api/config') return json({ gifSearch: !!(this.env.KLIPY_KEY || this.env.GIPHY_KEY), gifProvider: this.env.KLIPY_KEY ? 'KLIPY' : this.env.GIPHY_KEY ? 'GIPHY' : null, signupCode: !!this.env.SIGNUP_CODE, maxFileMb: MAX_FILE / 1048576, iceServers: this.iceServers(), downloadReady: true });
+      if (p === '/api/config') return json({ gifSearch: !!(this.env.KLIPY_KEY || this.env.GIPHY_KEY), gifProvider: this.env.KLIPY_KEY ? 'KLIPY' : this.env.GIPHY_KEY ? 'GIPHY' : null, signupCode: !!this.env.SIGNUP_CODE, email: this.mailReady(), maxFileMb: MAX_FILE / 1048576, iceServers: this.iceServers(), downloadReady: true });
       if (p === '/api/register' && req.method === 'POST') return json(await this.register(await req.json()));
       if (p === '/api/login' && req.method === 'POST') return json(await this.login(await req.json()));
+      if (p === '/api/reset/start' && req.method === 'POST') return json(await this.resetStart(await req.json()));
+      if (p === '/api/reset/finish' && req.method === 'POST') return json(await this.resetFinish(await req.json()));
+      if (p === '/api/_mail' && this.env.MAIL_DEBUG === '1') return json(this.lastMail || null);
       if (p === '/api/upload' && req.method === 'POST') return this.upload(req);
       if (p === '/api/gifs/search') return this.gifSearch(req, url);
       if (p === '/api/ice') {
@@ -236,6 +244,61 @@ export class Hub extends DurableObject {
     this.run('INSERT INTO sessions(token,user_id,created_at) VALUES(?,?,?)', token, u.id, now());
     return { token, user: this.pub(u) };
   }
+  // ---------- optional email (verification + password reset) ----------
+  mailReady() { return this.env.MAIL_DEBUG === '1' || !!(this.env.BREVO_KEY && this.env.MAIL_FROM); }
+  async mail(to, subject, code, why) {
+    const text = `Your Huddle code is ${code}\n\n${why}\nIt expires in 15 minutes. If you didn't ask for this, you can ignore this email.`;
+    if (this.env.MAIL_DEBUG === '1') { this.lastMail = { to, code }; console.log('[mail]', to, code); return; }
+    if (!this.mailReady()) fail("Email isn't set up on this server yet");
+    this.mailTimes = (this.mailTimes || []).filter((t) => t > now() - 86400000);
+    if (this.mailTimes.length >= 250) fail('Too many emails sent today, try again tomorrow');
+    const html = `<div style="font-family:Arial,sans-serif;max-width:420px;margin:auto;padding:24px;background:#111;color:#eee;border-radius:14px"><h2 style="margin:0 0 8px;color:#ff4757">Huddle</h2><p>${why}</p><div style="font-size:34px;letter-spacing:8px;font-weight:bold;background:#000;padding:14px;border-radius:10px;text-align:center">${code}</div><p style="color:#999;font-size:13px">Expires in 15 minutes. If you didn't ask for this, ignore this email.</p></div>`;
+    const r = await fetch('https://api.brevo.com/v3/smtp/email', { method: 'POST', headers: { 'api-key': this.env.BREVO_KEY, 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({ sender: { name: 'Huddle', email: this.env.MAIL_FROM }, to: [{ email: to }], subject, textContent: text, htmlContent: html }) });
+    if (!r.ok) { console.error('mail failed', r.status, await r.text()); fail("Couldn't send the email right now, try again in a bit"); }
+    this.mailTimes.push(now());
+  }
+  async sendCode(uid, kind, email, subject, why) {
+    const old = this.one('SELECT sent_at FROM email_codes WHERE user_id=? AND kind=?', uid, kind);
+    if (old && old.sent_at > now() - 60000) fail('Wait a minute before asking for another code');
+    const code = code6();
+    await this.mail(email, subject, code, why);
+    this.run('INSERT INTO email_codes(user_id,kind,email,code,expires,tries,sent_at) VALUES(?,?,?,?,?,0,?) ON CONFLICT(user_id,kind) DO UPDATE SET email=excluded.email, code=excluded.code, expires=excluded.expires, tries=0, sent_at=excluded.sent_at',
+      uid, kind, email, await sha(code), now() + CODE_TTL, now());
+  }
+  async useCode(uid, kind, code) {
+    const row = this.one('SELECT * FROM email_codes WHERE user_id=? AND kind=?', uid, kind);
+    if (!row || row.expires < now() || row.tries >= 5) { if (row) this.run('DELETE FROM email_codes WHERE user_id=? AND kind=?', uid, kind); fail('That code expired. Ask for a new one.'); }
+    if ((await sha(String(code || '').replace(/\D/g, ''))) !== row.code) { this.run('UPDATE email_codes SET tries=tries+1 WHERE user_id=? AND kind=?', uid, kind); fail(`Wrong code (${4 - row.tries} tries left)`); }
+    this.run('DELETE FROM email_codes WHERE user_id=? AND kind=?', uid, kind);
+    return row;
+  }
+  findForReset(who) {
+    const w = clean(who, 200).trim().toLowerCase();
+    return w.includes('@') ? this.one('SELECT * FROM users WHERE email=? AND email_verified=1', w) : this.one('SELECT * FROM users WHERE username=?', w);
+  }
+  async resetStart(b) {
+    if (!this.mailReady()) fail("Password reset by email isn't set up on this server yet");
+    const u = this.findForReset(b.who);
+    if (u && u.email && u.email_verified) {
+      try { await this.sendCode(u.id, 'reset', u.email, 'Reset your Huddle password', `Someone asked to reset the password for @${u.username}. Here's your code:`); }
+      catch (e) { if (!/Wait a minute/.test(e.message)) throw e; }
+    }
+    return { ok: true };
+  }
+  async resetFinish(b) {
+    const u = this.findForReset(b.who);
+    if (!u || !u.email_verified) fail('That code expired. Ask for a new one.');
+    if (String(b.password || '').length < 6) fail('Password must be at least 6 characters');
+    await this.useCode(u.id, 'reset', b.code);
+    this.run('UPDATE users SET pw=? WHERE id=?', await hashPw(String(b.password)), u.id);
+    this.run('DELETE FROM sessions WHERE user_id=?', u.id);
+    for (const s of this.socks()) if (s.a.uid === u.id) try { s.ws.close(4001, 'Password changed'); } catch {}
+    const token = rid(24);
+    this.run('INSERT INTO sessions(token,user_id,created_at) VALUES(?,?,?)', token, u.id, now());
+    return { token, user: this.pub(u) };
+  }
+  account(uid) { const u = this.userById(uid); return { email: u.email_verified ? u.email : null, emailReady: this.mailReady() }; }
   async upload(req) {
     const u = this.userFromToken((req.headers.get('Authorization') || '').replace(/^Bearer /, ''));
     if (!u) return json({ error: 'Not signed in' }, 401);
@@ -375,7 +438,7 @@ export class Hub extends DurableObject {
           SELECT c.id FROM channels c JOIN members m ON m.guild_id=c.guild_id WHERE m.user_id=? UNION SELECT channel_id FROM dm_members WHERE user_id=?) GROUP BY channel_id`, me, me);
         const voice = {}; for (const g of guilds) voice[g.id] = this.voiceList(g.id);
         return {
-          me: this.pub(this.userById(me)), settings: (() => { try { return JSON.parse(this.userById(me).settings || 'null'); } catch { return null; } })(), guilds: guilds.map((g) => this.guildOut(g)), dms: dms.map((c) => this.dmOut(c)), users, voice, gifs: this.gifsOf(me),
+          me: this.pub(this.userById(me)), account: this.account(me), settings: (() => { try { return JSON.parse(this.userById(me).settings || 'null'); } catch { return null; } })(), guilds: guilds.map((g) => this.guildOut(g)), dms: dms.map((c) => this.dmOut(c)), users, voice, gifs: this.gifsOf(me),
           readState: Object.fromEntries(reads.map((r) => [r.channel_id, r.last_read])), lastMessage: Object.fromEntries(lasts.map((r) => [r.channel_id, r.m])),
         };
       }
@@ -544,6 +607,24 @@ export class Hub extends DurableObject {
         }
         this.broadcastUser(me);
         return { user: this.pub(this.userById(me)) };
+      }
+      case 'email:set': {
+        const email = clean(d.email, 254).trim().toLowerCase();
+        if (!EMAIL_RE.test(email)) fail("That doesn't look like an email address");
+        if (this.one('SELECT 1 AS x FROM users WHERE email=? AND email_verified=1 AND id<>?', email, me)) fail('Another account already uses that email');
+        await this.sendCode(me, 'verify', email, 'Verify your email for Huddle', 'Enter this code in Huddle to add this email to your account:');
+        return { sent: true };
+      }
+      case 'email:verify': {
+        const row = await this.useCode(me, 'verify', d.code);
+        if (this.one('SELECT 1 AS x FROM users WHERE email=? AND email_verified=1 AND id<>?', row.email, me)) fail('Another account already uses that email');
+        this.run('UPDATE users SET email=?, email_verified=1 WHERE id=?', row.email, me);
+        return this.account(me);
+      }
+      case 'email:remove': {
+        if (!(await checkPw(String(d.password || ''), this.userById(me).pw))) fail('Password is wrong');
+        this.run('UPDATE users SET email=NULL, email_verified=0 WHERE id=?', me);
+        return this.account(me);
       }
       case 'password:change': {
         const u = this.userById(me);

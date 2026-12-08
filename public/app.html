@@ -24,7 +24,20 @@
     <label class="field hidden" id="aCodeWrap"><span>Sign-up code</span><input class="input" id="aCode" placeholder="Ask whoever runs this server"></label>
     <div class="err" id="aErr"></div>
     <button class="btn full" id="aGo">Sign in</button>
+    <button type="button" class="forgot hidden" id="aForgot">Forgot your password?</button>
     <div class="switch" id="aSwitch">New here? <button type="button">Create an account</button></div>
+  </form>
+  <form class="authCard hidden" id="resetForm" autocomplete="on">
+    <div class="logo">Reset password</div>
+    <p id="rSub">Enter your username or the email on your account. If the account has a verified email, we'll send a 6-digit code to it.</p>
+    <label class="field"><span>Username or email</span><input class="input" id="rWho" autocomplete="username" required maxlength="200"></label>
+    <div id="rStep2" class="hidden">
+      <label class="field"><span>Code from the email</span><input class="input" id="rCode" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="123456"></label>
+      <label class="field"><span>New password</span><input class="input" id="rPass" type="password" autocomplete="new-password" minlength="6"></label>
+    </div>
+    <div class="err" id="rErr"></div>
+    <button class="btn full" id="rGo">Send code</button>
+    <div class="switch"><button type="button" id="rBack">Back to sign in</button> <button type="button" id="rResend" class="hidden">· Send a new code</button></div>
   </form>
 </div>
 <div id="app" class="hidden">
