@@ -79,10 +79,14 @@ function setupSession() {
       // can't start for any reason, fall back to classic system sound so the share always has audio.
       if (choice.audio && process.platform === 'win32' && shareAudioMode !== 'classic' && fs.existsSync(appAudioExe())) {
         const plan = src.id.startsWith('window:') ? { mode: 'window', arg: String(src.id.split(':')[1] || '') } : { mode: 'exclude', arg: String(process.pid) };
-        const r = await startHelper(plan);
+        let r = await startHelper(plan);
+        if (!r.ok) { await new Promise((ok) => setTimeout(ok, 300)); r = await startHelper(plan); } // one retry
         appAudioStatus = r;
         if (r.ok) return callback({ video: src });
-        console.warn('app audio helper failed, using classic loopback:', r.reason);
+        // Never fall back to plain system sound here: it includes the call itself, so friends would hear themselves.
+        console.warn('app audio helper failed, sharing without sound:', r.reason);
+        appAudioStatus = { ok: false, reason: r.reason, noEcho: true };
+        return callback({ video: src });
       } else appAudioStatus = null;
       callback(choice.audio && process.platform === 'win32' ? { video: src, audio: 'loopback' } : { video: src });
     } catch (e) { console.error(e); callback({}); }
@@ -302,10 +306,10 @@ function startHelper(plan) {
     p.stderr.on('data', (d) => { const t = String(d); errText += t; if (/READY/.test(t)) done({ ok: true, mode: plan.mode }); if (/ERROR/.test(t)) done({ ok: false, reason: t.trim().split('\n').pop() }); });
     p.on('error', (e) => done({ ok: false, reason: e.message }));
     p.on('exit', (code) => { if (appAudioProc === p) { appAudioProc = null; win?.webContents.send('appaudio:ended'); } done({ ok: false, reason: (errText.trim().split('\n').pop() || 'exited ' + code) }); });
-    setTimeout(() => done({ ok: false, reason: 'timeout' }), 2500);
+    setTimeout(() => done({ ok: false, reason: 'timeout' }), 7000);
   });
 }
-ipcMain.handle('appaudio:start', () => { const r = appAudioStatus; appAudioStatus = null; return r && r.ok && appAudioProc ? r : { ok: false, reason: r ? r.reason : 'no-plan', fellBack: !!r }; });
+ipcMain.handle('appaudio:start', () => { const r = appAudioStatus; appAudioStatus = null; return r && r.ok && appAudioProc ? r : { ok: false, reason: r ? r.reason : 'no-plan', noEcho: !!r?.noEcho }; });
 ipcMain.on('appaudio:mode', (_e, m) => { shareAudioMode = m === 'classic' ? 'classic' : 'smart'; });
 ipcMain.on('appaudio:stop', () => stopAppAudio());
 

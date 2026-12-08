@@ -2406,12 +2406,13 @@ desk?.onAppAudio?.((chunk) => {
   if (!even) return; const out = new Uint8Array(even); out.set(u.subarray(0, even));
   AA.node.port.postMessage(out.buffer, [out.buffer]);
 });
+if (!prefs.aaReset1) { prefs.aaReset1 = true; prefs.shareAudioMode = 'smart'; savePrefs(); }
 desk?.setShareAudioMode?.(prefs.shareAudioMode || 'smart'); desk?.setCustomGames?.(prefs.customGames || {});
 desk?.onAppAudioEnded?.(() => { if (AA.node && V.screen) toast('Screen share sound stopped'); });
 async function appAudioTrack() {
   let r; try { r = await desk.startAppAudio(); } catch (e) { r = { ok: false, reason: e.message }; }
   if (!r?.ok) {
-    if (r?.reason && r.reason !== 'no-plan') toast('Couldn’t share sound for that. Try again, or switch Settings → Voice & video → Screen share sound to Classic.', 6000);
+    if (r?.reason && r.reason !== 'no-plan') toast(`🔇 Sharing without sound: Windows wouldn’t give clean PC sound (${String(r.reason).slice(0, 60)}). Stop and share again to retry.`, 7000);
     return null;
   }
   try {
