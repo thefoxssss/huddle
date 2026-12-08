@@ -2029,7 +2029,11 @@ const A = {
   toggleMute: () => setMute(!V.muted), toggleDeaf: () => setDeaf(!V.deafened),
   toggleCam: () => V.cam ? stopCam() : startCam(), toggleScreen: () => V.screen ? stopScreen() : startScreen(),
   startCall: async (el) => { const id = +el.dataset.id; await joinVoice(id); if (el.dataset.video && V.channelId === id) startCam(); },
-  focusTile: (el) => { V.focus = V.focus === el.dataset.k ? null : el.dataset.k; renderStage(); },
+  focusTile: (el, e) => { if (e?.target?.closest?.('button')) return; V.focus = V.focus === el.dataset.k ? null : el.dataset.k; renderStage(); },
+  watchStream: (el) => { const sid = el.dataset.sid; V.watching.add(sid); sig(sid, { watch: true }); V.focus = sid + ':screen'; renderStage(); },
+  stopWatch: (el) => { const sid = el.dataset.sid; V.watching.delete(sid); sig(sid, { watch: false }); if (V.focus === sid + ':screen') V.focus = null; renderStage(); },
+  hidePreview: () => { V.hidePreview = true; if (V.focus === 'me:screen') V.focus = null; renderStage(); },
+  showPreview: () => { V.hidePreview = false; renderStage(); },
   fullTile: (el, e) => { e.stopPropagation(); const t = el.closest('.tile'); (t.requestFullscreen?.() || Promise.resolve()).catch(() => {}); },
 };
 document.addEventListener('click', (e) => {
@@ -2043,7 +2047,7 @@ document.addEventListener('dblclick', (e) => { const t = e.target.closest('.tile
 // =====================================================================
 // Voice / video / screen share — WebRTC mesh with perfect negotiation
 // =====================================================================
-const V = { channelId: null, guildId: null, mic: null, camStream: null, screenStream: null, peers: new Map(), muted: false, deafened: false, cam: false, screen: false, focus: null, volumes: LS.get('huddle_vols', {}), meters: new Map(), speaking: new Set() };
+const V = { channelId: null, guildId: null, mic: null, camStream: null, screenStream: null, peers: new Map(), muted: false, deafened: false, cam: false, screen: false, focus: null, watching: new Set(), hidePreview: false, volumes: LS.get('huddle_vols', {}), meters: new Map(), speaking: new Set() };
 V.peersUids = () => [...V.peers.values()].map((p) => p.uid);
 const micConstraints = () => ({ deviceId: prefs.micId ? { exact: prefs.micId } : undefined, echoCancellation: prefs.noise, noiseSuppression: prefs.noise, autoGainControl: true });
 const sig = (to, data) => socket.emit('voice:signal', { to, data });
@@ -2093,6 +2097,7 @@ function adoptPeer(sid, uid, vkey) {
   if (old && old.pc.connectionState !== 'closed' && old.pc.connectionState !== 'failed') {
     clearTimeout(old.leaveT); old.unconfirmed = false;
     V.peers.delete(old.sid); for (const k of old.meterKeys) { const m = V.meters.get(k); if (m) { V.meters.delete(k); V.meters.set(k, m); } }
+    if (V.watching?.delete(old.sid)) V.watching.add(sid);
     old.sid = sid; V.peers.set(sid, old); renderStage(); return old;
   }
   if (old) closePeer(old.sid);
@@ -2104,7 +2109,7 @@ function leaveVoice(silent) {
   api('voice:leave');
   for (const sid of [...V.peers.keys()]) closePeer(sid);
   for (const s of [V.mic, V.camStream, V.screenStream]) s?.getTracks().forEach((t) => t.stop());
-  V.mic = V.camStream = V.screenStream = null; V.cam = V.screen = false; V.focus = null;
+  V.mic = V.camStream = V.screenStream = null; V.cam = V.screen = false; V.focus = null; V.watching = new Set();
   V.meters.clear(); V.speaking.clear();
   const was = V.channelId; V.channelId = null; V.guildId = null;
   if (!silent) sfx.leave();
@@ -2145,10 +2150,10 @@ function createPeer(sid, uid, vkey) {
     const st = pc.connectionState; clearTimeout(p.discT);
     if (st === 'disconnected') p.discT = setTimeout(() => { if (V.peers.get(sid) === p && pc.connectionState !== 'connected') { p.fails++; pc.restartIce?.(); } }, 2500);
     if (st === 'failed') { p.fails++; if (p.fails >= 3) return resetPeer(p, 'failed'); pc.restartIce?.(); if (!p.warned) { p.warned = true; toast(`Reconnecting to ${user(uid).displayName}…`, 4000); } }
-    if (st === 'connected') { p.warned = false; p.fails = 0; p.upAt = Date.now(); for (const sd of p.senders.values()) if (sd.track) tuneSender(sd, sd.track); }
+    if (st === 'connected') { if (V.watching?.has(p.sid)) sig(p.sid, { watch: true }); p.warned = false; p.fails = 0; p.upAt = Date.now(); for (const sd of p.senders.values()) if (sd.track) tuneSender(sd, sd.track); }
     renderStage();
   };
-  for (const s of localStreams()) for (const t of s.getTracks()) { const sd = pc.addTrack(t, s); p.senders.set(t.id, sd); tuneSender(sd, t, pc); }
+  for (const s of localStreams()) for (const t of s.getTracks()) { const sd = pc.addTrack(t, s); p.senders.set(t.id, sd); tuneSender(sd, t, pc); gateScreen(p, t, sd); }
   setTimeout(retuneAll, 0);
   return p;
 }
@@ -2190,6 +2195,7 @@ function closePeer(sid) {
 }
 async function onSignal({ from, userId, vkey, data }) {
   if (!V.channelId) return;
+  if ('watch' in data) { const pw = V.peers.get(from) || (vkey && [...V.peers.values()].find((x) => x.vkey === vkey)); if (pw) { pw.watching = !!data.watch; applyWatch(pw); } return; }
   if (data.reset) { const cur = V.peers.get(from) || (vkey && [...V.peers.values()].find((x) => x.vkey === vkey)); if (cur && Date.now() - (cur.resetAt || 0) < 3000) return; if (cur) closePeer(cur.sid); const np = createPeer(from, userId, vkey); np.resetAt = Date.now(); return; }
   const p = V.peers.get(from) || adoptPeer(from, userId, vkey);
   const pc = p.pc;
@@ -2242,7 +2248,11 @@ function tuneSender(sender, track, pc) {
   } catch {}
 }
 function retuneAll() { for (const p of V.peers.values()) for (const sd of p.senders.values()) if (sd.track) tuneSender(sd, sd.track); }
-function addLocal(stream) { for (const p of V.peers.values()) for (const t of stream.getTracks()) { const sd = p.pc.addTrack(t, stream); p.senders.set(t.id, sd); tuneSender(sd, t, p.pc); } }
+function addLocal(stream) { for (const p of V.peers.values()) for (const t of stream.getTracks()) { const sd = p.pc.addTrack(t, stream); p.senders.set(t.id, sd); tuneSender(sd, t, p.pc); gateScreen(p, t, sd); } }
+// Screen shares are opt-in to watch (like Discord): a friend's copy is paused until they press "Watch stream"
+const isScreenTrack = (t) => !!V.screenStream && V.screenStream.getTracks().includes(t);
+function gateScreen(p, t, sd) { if (!isScreenTrack(t)) return; sd.replaceTrack(p.watching ? t : null).catch(() => {}); }
+function applyWatch(p) { if (!V.screenStream) return; for (const t of V.screenStream.getTracks()) { const sd = p.senders.get(t.id); if (sd) sd.replaceTrack(p.watching ? t : null).then(() => tuneSender(sd, t)).catch(() => {}); } renderStage(); }
 function removeLocal(stream) {
   for (const p of V.peers.values()) for (const t of stream.getTracks()) { const s = p.senders.get(t.id); if (s) { try { p.pc.removeTrack(s); } catch {} p.senders.delete(t.id); } }
   stream.getTracks().forEach((t) => t.stop());
@@ -2373,7 +2383,7 @@ async function startScreen() {
   const at = V.screenStream.getAudioTracks()[0];
   if (at) at.contentHint = 'music';
   else if (prefs.shareAudio !== false && !desk) shareAudioTip();
-  V.screen = true; addLocal(V.screenStream); await pushState(); V.focus = 'me:screen'; renderSide(); renderStage();
+  V.screen = true; V.hidePreview = false; for (const p of V.peers.values()) p.watching = false; addLocal(V.screenStream); await pushState(); V.focus = 'me:screen'; renderSide(); renderStage();
   setTimeout(() => fixAudio(false), 800);
 }
 // Desktop app: sound for screen shares comes from a small Windows helper that leaves Huddle's own audio out
@@ -2469,14 +2479,15 @@ function renderStage() {
     const u = user(v.userId);
     if (me) {
       tiles.push({ k: 'me:cam', u, stream: V.cam ? V.camStream : null, cam: true, muted: V.muted, deaf: V.deafened, self: true });
-      if (V.screen && V.screenStream) tiles.push({ k: 'me:screen', u, stream: V.screenStream, screen: true, self: true });
+      if (V.screen && V.screenStream) tiles.push({ k: 'me:screen', u, stream: V.hidePreview ? null : V.screenStream, screen: true, self: true, viewers: [...V.peers.values()].filter((x) => x.watching).length });
     } else {
       const p = V.peers.get(v.socketId);
       const cs = v.video && v.camStream && p?.streams.get(v.camStream);
       const st = p?.pc.connectionState || 'new';
       const net = st === 'connected' ? null : st === 'failed' || st === 'disconnected' ? { cls: 'bad', txt: 'no connection' } : { cls: 'wait', txt: 'connecting…' };
       tiles.push({ k: v.socketId + ':cam', u, stream: cs || null, cam: true, muted: v.muted, deaf: v.deafened, net });
-      if (v.screen) tiles.push({ k: v.socketId + ':screen', u, stream: (v.screenStream && p?.streams.get(v.screenStream)) || null, screen: true, net });
+      if (v.screen) { const w = V.watching.has(v.socketId); tiles.push({ k: v.socketId + ':screen', sid: v.socketId, u, stream: w ? (v.screenStream && p?.streams.get(v.screenStream)) || null : null, screen: true, net, watch: w }); }
+      else if (V.watching.delete(v.socketId) && V.focus === v.socketId + ':screen') V.focus = null;
     }
   }
   if (V.focus && !tiles.some((t) => t.k === V.focus)) V.focus = null;
@@ -2484,8 +2495,11 @@ function renderStage() {
   tilesEl.classList.toggle('focus', !!V.focus);
   tilesEl.innerHTML = shown.map((t) => `<div class="tile ${t.cam && t.stream ? 'cam' : ''} ${t.screen ? 'scr' : ''}" data-a="focusTile" data-k="${esc(t.k)}" data-uid="${t.u.id}" title="Click to ${V.focus ? 'show everyone' : 'focus'} · double-click for fullscreen">
     ${!t.self && t.cam ? `<button class="tileVol" data-a="volBtn" data-uid="${t.u.id}" title="Volume">${I.vol}<span>${Math.round((V.volumes[t.u.id] ?? 1) * 100)}%</span></button>` : ''}
-    ${t.stream ? `<div data-vid="${esc(t.k)}"></div>` : av(t.u)}
-    <div class="lbl">${t.screen ? '🖥️ ' : ''}${esc(t.u.displayName)}${t.self ? ' (you)' : ''}${t.screen ? '\'s screen' : ''}${t.deaf ? I.headOff : t.muted ? I.micOff : ''}${t.net ? ` <span class="net ${t.net.cls}">${t.net.txt}</span>` : (t.screen && !t.stream ? ' · loading…' : '')}</div></div>`).join('')
+    ${t.screen && !t.self && !t.watch ? `<div class="streamCard">${av(t.u, { noDeco: true })}<b>${esc(t.u.displayName)} is streaming</b><button class="btn sm" data-a="watchStream" data-sid="${esc(t.sid)}">${I.screen} Watch stream</button></div>`
+      : t.screen && t.self && !t.stream ? `<div class="streamCard">${I.screen}<b>You’re sharing your screen</b><span>${t.viewers ? `👀 ${t.viewers} watching` : 'Nobody’s watching yet'}</span><button class="btn ghost sm" data-a="showPreview">Show preview</button></div>`
+      : t.stream ? `<div data-vid="${esc(t.k)}"></div>` : av(t.u)}
+    ${t.screen && (t.watch || (t.self && t.stream)) ? `<button class="tileClose" data-a="${t.self ? 'hidePreview' : 'stopWatch'}" data-sid="${esc(t.sid || '')}" title="${t.self ? 'Hide my preview (still sharing)' : 'Stop watching'}">✕</button>` : ''}
+    <div class="lbl">${t.screen ? '🖥️ ' : ''}${esc(t.u.displayName)}${t.self ? ' (you)' : ''}${t.screen ? '\'s screen' : ''}${t.deaf ? I.headOff : t.muted ? I.micOff : ''}${t.self && t.screen && t.stream ? ` · 👀 ${t.viewers}` : ''}${t.net ? ` <span class="net ${t.net.cls}">${t.net.txt}</span>` : (t.screen && t.watch && !t.stream ? ' · loading…' : '')}</div></div>`).join('')
     + (V.focus && tiles.length > 1 ? '' : '');
   const live = new Set();
   for (const t of shown) {

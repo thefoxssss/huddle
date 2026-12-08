@@ -1101,3 +1101,10 @@ hr.s{border:0;border-top:1px solid var(--line);margin:18px 0}
 .chB,.ckB,.rvB{grid-template-rows:repeat(8,minmax(0,1fr))}
 .chB .sq,.ckB .sq,.rvB .sq{min-width:0;min-height:0;overflow:hidden}
 .tttB{grid-template-rows:repeat(3,minmax(0,1fr))}
+/* opt-in stream watching */
+.streamCard{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;width:100%;height:100%;padding:10px;text-align:center;background:radial-gradient(circle at 50% 35%,color-mix(in srgb,var(--acc) 18%,transparent),transparent 70%)}
+.streamCard .av{width:56px;height:56px}.streamCard>svg{width:34px;height:34px;color:var(--acc)}
+.streamCard b{font-size:14px}.streamCard span{font-size:12px;color:var(--ink3)}
+.streamCard .btn svg{width:16px;height:16px;vertical-align:-3px;margin-right:4px}
+.tile .tileClose{position:absolute;top:8px;right:8px;z-index:3;width:30px;height:30px;border-radius:50%;background:#000b;color:#fff;font-size:14px;display:grid;place-items:center;opacity:.85}
+.tile .tileClose:hover{opacity:1;background:#ff3b4f}
