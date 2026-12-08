@@ -3707,6 +3707,20 @@ Object.assign(A, {
 });
 setInterval(() => { if (CTL.target && !participants().some((v) => v.socketId === CTL.target && v.screen)) { ctlEnd(true); toast('🎮 The stream ended'); } }, 2000);
 
+// ---- stay up to date: the desktop app keeps this page open for days, so when a new version of Huddle is deployed,
+// reload by ourselves at a moment it can't hurt (not in a call, not typing, not in a pop-up).
+const BUILD = { tag: null, pending: false };
+async function buildTag() {
+  try { const r = await fetch('/app.js', { method: 'HEAD', cache: 'no-store' }); return r.ok ? (r.headers.get('etag') || r.headers.get('last-modified')) : null; } catch { return null; }
+}
+const safeToReload = () => !V.channelId && !document.querySelector('.modalWrap') && !(document.activeElement && /INPUT|TEXTAREA/.test(document.activeElement.tagName) && document.activeElement.value) && !$('#cText')?.value?.trim() && !document.querySelector('#cAtts:not(.hidden)');
+setTimeout(async () => { BUILD.tag = await buildTag(); }, 5000);
+setInterval(async () => {
+  if (!BUILD.tag) { BUILD.tag = await buildTag(); return; }
+  if (!BUILD.pending) { const t = await buildTag(); if (t && t !== BUILD.tag) BUILD.pending = true; }
+  if (BUILD.pending && safeToReload()) location.reload();
+}, 60000);
+
 // boot
 if (token) start(); else showAuth();
 })();
