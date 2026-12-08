@@ -236,7 +236,7 @@ function applyLook() {
 let syncT = 0;
 function syncSettings() {
   clearTimeout(syncT);
-  syncT = setTimeout(() => { if (socket?.connected) api('settings:save', { settings: { look: LOOK, prefs: { notifyAll: prefs.notifyAll, sounds: prefs.sounds, noise: prefs.noise, outVol: prefs.outVol, sbVol: prefs.sbVol, notifSound: prefs.notifSound, notifVol: prefs.notifVol, shareQ: prefs.shareQ, camQ: prefs.camQ, shareAudio: prefs.shareAudio, keys: prefs.keys, pttOnly: prefs.pttOnly, showGame: prefs.showGame, clipAlways: prefs.clipAlways, groupClips: prefs.groupClips, voiceClip: prefs.voiceClip, upMbps: prefs.upMbps, shareAudioMode: prefs.shareAudioMode, clipWatched: prefs.clipWatched } } }); }, 800);
+  syncT = setTimeout(() => { if (socket?.connected) api('settings:save', { settings: { look: LOOK, prefs: { notifyAll: prefs.notifyAll, sounds: prefs.sounds, noise: prefs.noise, outVol: prefs.outVol, sbVol: prefs.sbVol, notifSound: prefs.notifSound, notifVol: prefs.notifVol, shareQ: prefs.shareQ, camQ: prefs.camQ, shareAudio: prefs.shareAudio, keys: prefs.keys, pttOnly: prefs.pttOnly, showGame: prefs.showGame, clipAlways: prefs.clipAlways, groupClips: prefs.groupClips, voiceClip: prefs.voiceClip, upMbps: prefs.upMbps, shareAudioMode: prefs.shareAudioMode, clipWatched: prefs.clipWatched, customGames: prefs.customGames } } }); }, 800);
 }
 function saveLook() { LS.set('huddle_look', LOOK); applyLook(); applySizes(); syncSettings(); }
 applyLook();
@@ -945,7 +945,7 @@ function start() {
       mentions: LS.get('huddle_mentions', {}), msgs: {}, typing: {}, drafts: S?.drafts || {}, calls: {}, view: keepView || LS.get('huddle_view', { home: true }),
       showMembers: LS.get('huddle_members', true),
     };
-    if (r.settings && typeof r.settings === 'object') { LOOK = { ...LOOK_DEFAULT, ...(r.settings.look || {}) }; Object.assign(prefs, r.settings.prefs || {}); desk?.setShareAudioMode?.(prefs.shareAudioMode || 'smart'); if (prefs.keys && !('clip' in prefs.keys)) prefs.keys.clip = 'Alt+C'; if (prefs.keys && !('gclip' in prefs.keys)) prefs.keys.gclip = 'Alt+Shift+C'; LS.set('huddle_look', LOOK); savePrefs(); applyLook(); }
+    if (r.settings && typeof r.settings === 'object') { LOOK = { ...LOOK_DEFAULT, ...(r.settings.look || {}) }; Object.assign(prefs, r.settings.prefs || {}); desk?.setShareAudioMode?.(prefs.shareAudioMode || 'smart'); desk?.setCustomGames?.(prefs.customGames || {}); if (prefs.keys && !('clip' in prefs.keys)) prefs.keys.clip = 'Alt+C'; if (prefs.keys && !('gclip' in prefs.keys)) prefs.keys.gclip = 'Alt+Shift+C'; LS.set('huddle_look', LOOK); savePrefs(); applyLook(); }
     if (S.view.guildId && !S.guilds.has(S.view.guildId)) S.view = { home: true };
     if (S.view.channelId && !chan(S.view.channelId)) S.view.channelId = null;
     if (S.view.guildId && !S.view.channelId) S.view.channelId = firstText(S.guilds.get(S.view.guildId));
@@ -1166,7 +1166,7 @@ function renderSide() {
       <button class="hang" data-a="leaveVoice" title="Disconnect">${I.hang}</button></div></div>`;
   }
   const me = S.users.get(S.me.id) || S.me;
-  h += `<div class="meBar"><button class="who" data-a="settings">${av({ ...me, online: true }, { dot: true })}<div style="min-width:0"><div class="nm">${esc(me.displayName)}</div><div class="us">${esc(me.status || '@' + me.username)}</div></div></button>
+  h += `<div class="meBar"><button class="who" data-a="settings">${av({ ...me, online: true }, { dot: true })}<div style="min-width:0"><div class="nm">${esc(me.displayName)}</div><div class="us">${me.activity ? actLine(me) : esc(me.status || '@' + me.username)}</div></div></button>
     <button class="iconBtn ${V.muted ? 'on' : ''}" data-a="toggleMute" title="${V.muted ? 'Unmute' : 'Mute'}${prefs.keys?.mute ? ' (' + prefs.keys.mute + ')' : ''}">${V.muted ? I.micOff : I.mic}</button>
     <button class="iconBtn ${V.deafened ? 'on' : ''}" data-a="toggleDeaf" title="${V.deafened ? 'Undeafen' : 'Deafen'}${prefs.keys?.deafen ? ' (' + prefs.keys.deafen + ')' : ''}">${V.deafened ? I.headOff : I.head}</button>
     <button class="iconBtn" data-a="settings" title="Settings">${I.gear}</button></div>`;
@@ -1726,7 +1726,9 @@ async function settingsModal(tab = settingsTab) {
       ${desk?.clipScreenId ? `<label class="check"><input type="checkbox" id="apGroup" ${prefs.groupClips ? 'checked' : ''}> Add my view to group clips (records my screen on my PC during calls; only uploaded when someone clips)</label>` : '<p class="muted">In the browser, your view is only included while you’re sharing your screen. The desktop app can include it automatically.</p>'}
       <label class="check"><input type="checkbox" id="apVoice" ${prefs.voiceClip !== false ? 'checked' : ''}> Listen for “Huddle, clip it” during calls${desk?.setVoiceCmd ? ' (uses Windows’ offline speech recognition)' : ' (uses your browser’s speech recognition)'}</label>
       <hr class="s"><h4 class="tabTitle">${I.game} Game activity</h4>
-      ${desk?.onGame ? `<label class="check"><input type="checkbox" id="apGame" ${prefs.showGame !== false ? 'checked' : ''}> Show friends what game I'm playing</label><p class="muted">${DESK_GAME ? `Right now: <b>${esc(DESK_GAME.name)}</b>` : 'No game detected right now.'}</p>` : '<p class="muted">The Huddle desktop app shows friends what game you’re playing. Browsers can’t see your games.</p>'}`;
+      ${desk?.onGame ? `<label class="check"><input type="checkbox" id="apGame" ${prefs.showGame !== false ? 'checked' : ''}> Show friends what game I'm playing</label>
+        <div class="gameNow">${DESK_GAME ? `${I.game}<div><span>Now playing</span><b>${esc(DESK_GAME.name)}</b></div>` : `${I.game}<div><span>No game detected</span><b>Fullscreen games show up automatically</b></div>`}${desk.runningApps ? '<button class="btn sm" data-a="addGame">Add it!</button>' : ''}</div>
+        ${Object.keys(prefs.customGames || {}).length ? `<div class="myGames">${Object.entries(prefs.customGames).map(([exe, nm]) => `<span class="chip on">${esc(nm)} <button data-a="rmGame" data-exe="${esc(exe)}" title="Remove">✕</button></span>`).join('')}</div>` : ''}` : '<p class="muted">The Huddle desktop app shows friends what game you’re playing. Browsers can’t see your games.</p>'}`;
     body = desk ? `<p>You're on the Huddle desktop app ${esc(desk.version || '')}.</p><p style="color:var(--ink2)">Server: <b>${esc(location.host)}</b></p><button class="btn ghost" data-a="changeServer">Change server</button>`
       : `<p>You're using Huddle in the browser.</p><p style="color:var(--ink2)">Install Huddle as an app: in Chrome or Edge, click the install icon at the right end of the address bar. You get its own window, a taskbar icon and notifications.</p><a class="btn" href="/" target="_blank" rel="noopener">Install options</a>`;
     body += extra;
@@ -2404,7 +2406,7 @@ desk?.onAppAudio?.((chunk) => {
   if (!even) return; const out = new Uint8Array(even); out.set(u.subarray(0, even));
   AA.node.port.postMessage(out.buffer, [out.buffer]);
 });
-desk?.setShareAudioMode?.(prefs.shareAudioMode || 'smart');
+desk?.setShareAudioMode?.(prefs.shareAudioMode || 'smart'); desk?.setCustomGames?.(prefs.customGames || {});
 desk?.onAppAudioEnded?.(() => { if (AA.node && V.screen) toast('Screen share sound stopped'); });
 async function appAudioTrack() {
   let r; try { r = await desk.startAppAudio(); } catch (e) { r = { ok: false, reason: e.message }; }
@@ -3319,6 +3321,20 @@ function groupClipIntro() {
   $('#gcOff', w).onclick = () => { prefs.groupClips = false; savePrefs(); closeModal(); };
 }
 Object.assign(A, {
+  addGame: async () => {
+    const list = await desk.runningApps().catch(() => []);
+    const w = modal(`<h3>${I.game} Add a game</h3><p class="sub">Pick what you’re playing. Huddle will show it to friends whenever it’s running.</p>
+      <div class="appList">${list.map((x) => `<button class="appRow" data-exe="${esc(x.exe)}" data-name="${esc(x.name)}"><b>${esc(x.name)}</b><span>${esc(x.title || x.exe + '.exe')}</span></button>`).join('') || '<p class="muted">No apps found. Open your game first, then try again.</p>'}</div>
+      <div class="acts"><button class="btn ghost" data-a="closeModal">Cancel</button></div>`, 'addGameModal');
+    w.onclick = (e) => {
+      const b = e.target.closest('.appRow'); if (!b) return;
+      promptModal('Name it', 'What should friends see?', b.dataset.name, (nm) => {
+        prefs.customGames = { ...(prefs.customGames || {}), [b.dataset.exe.toLowerCase()]: nm.trim().slice(0, 60) || b.dataset.name };
+        savePrefs(); desk.setCustomGames?.(prefs.customGames); toast('Added. It’ll show in a few seconds'); setTimeout(() => settingsModal('app'), 300);
+      });
+    };
+  },
+  rmGame: (el) => { const m = { ...(prefs.customGames || {}) }; delete m[el.dataset.exe]; prefs.customGames = m; savePrefs(); desk?.setCustomGames?.(m); settingsModal('app'); },
   groupClip: () => triggerGroupClip('button'),
   gcPlay: (el) => {
     const box = el.closest('.gclip'); const playing = box.classList.toggle('playing'); el.innerHTML = playing ? I.pause : I.play;

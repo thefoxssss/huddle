@@ -163,26 +163,63 @@ const KNOWN = { robloxplayerbeta: 'Roblox', 'minecraft.windows': 'Minecraft', 'f
   'palworld-win64-shipping': 'Palworld', 'helldivers2': 'Helldivers 2', 'thefinals': 'THE FINALS', 'repo': 'R.E.P.O.', 'phasmophobia': 'Phasmophobia', 'warframe.x64': 'Warframe', 'pubg': 'PUBG', 'tslgame': 'PUBG', 'genshinimpact': 'Genshin Impact' };
 const SKIP_EXE = /launcher|crash|helper|update|setup|install|unins|cef|webhelper|easyanticheat|eac|beservice|battleye|overlay|redist|vc_|dxsetup|socialclub|bootstrap|service|server|reporter|subprocess|unitycrash|^steam$/i;
 const SKIP_DIR = /^(launcher|riot client|steamworks shared|directx|epic online services|common redist|epic games launcher|vcredist)$/i;
-let lastGame = null;
+let lastGame = null, customGames = {}, lastProcs = [];
 const pretty = (x) => x.replace(/[_]+/g, ' ').replace(/\s+/g, ' ').trim();
+// apps that go fullscreen but aren't games
+const NOT_GAMES = /^(explorer|chrome|msedge|firefox|opera|brave|vivaldi|huddle|electron|vlc|mpc-hc64|mpc-hc|wmplayer|potplayermini64|obs64|obs|discord|spotify|applicationframehost|systemsettings|powerpnt|winword|excel|teams|ms-teams|zoom|code|devenv|steamwebhelper|steam|epicgameslauncher|riotclientux|battle\.net|textinputhost|searchhost|startmenuexperiencehost|lockapp|shellexperiencehost|photos|microsoft\.photos|netflix|mspaint|notepad|snippingtool|screenclippinghost|taskmgr|cmd|powershell|windowsterminal|wt)$/i;
+// a nice name for an app: its product name, unless that's generic (Java, Unity, ...), then its window title
+const GENERIC_PRODUCT = /^(microsoft|windows)|java|platform se|runtime|unity|unreal|engine|launcher|bootstrap|electron|node\.js|python/i;
+function appName(p) {
+  const t = (p.title || '').replace(/\*/g, '').replace(/\s+v?\d+(\.\d+)+.*$/i, '').replace(/\s+[-–|:].*$/, '').trim();
+  return pretty(p.product && !GENERIC_PRODUCT.test(p.product) ? p.product : t || p.exe).slice(0, 60);
+}
+function pickGame(list) {
+  let best = null;
+  for (const p of list) {
+    const n = p.exe.toLowerCase(); let game = customGames[n] || KNOWN[n] || null; let score = p.mem;
+    if (!game && p.path && !SKIP_EXE.test(n)) { for (const re of GAME_DIRS) { const m = re.exec(p.path); if (m && !SKIP_DIR.test(m[1])) { game = pretty(m[1]); break; } } if (game && p.mem < 120e6) game = null; }
+    // anything running fullscreen in front (that isn't a browser/video player/etc.) is almost certainly a game
+    if (!game && p.full && !NOT_GAMES.test(n) && !/\\windows\\/i.test(p.path)) { game = appName(p); score = 1e15; }
+    if (game && (customGames[n] || KNOWN[n])) score += 1e14;
+    if (game && (!best || score > best.score)) best = { game: game.slice(0, 60), score };
+  }
+  return best?.game || null;
+}
+function helperExe() { return appAudioExe(); }
+function listProcs(cb) {
+  if (fs.existsSync(helperExe())) {
+    execFile(helperExe(), ['procs'], { windowsHide: true, timeout: 8000, maxBuffer: 16e6 }, (err, out) => {
+      if (err) return listProcsPs(cb);
+      cb(String(out).split(/\r?\n/).filter(Boolean).map((l) => { const [pid, exe, path, mem, title, product, fg, full] = l.split('|'); return { pid: +pid, exe: exe || '', path: path || '', mem: +mem || 0, title: title || '', product: product || '', fg: fg === '1', full: full === '1' }; }));
+    });
+  } else listProcsPs(cb);
+}
+function listProcsPs(cb) {
+  const cmd = "Get-Process | ForEach-Object { \"$($_.ProcessName)|$($_.Path)|$($_.WorkingSet64)|$($_.MainWindowTitle)\" }";
+  execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', cmd], { windowsHide: true, timeout: 15000, maxBuffer: 16e6 }, (err, out) => {
+    if (err) return cb([]);
+    cb(String(out).split(/\r?\n/).filter(Boolean).map((l) => { const [exe, path, mem, title] = l.split('|'); return { exe: exe || '', path: path || '', mem: +mem || 0, title: title || '', product: '', fg: false, full: false }; }));
+  });
+}
+let scanning = false;
 function scanGames() {
-  if (process.platform !== 'win32' || !win) return;
-  const cmd = "Get-Process | ForEach-Object { \"$($_.ProcessName)|$($_.Path)|$($_.WorkingSet64)\" }";
-  execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', cmd], { windowsHide: true, timeout: 12000, maxBuffer: 8e6 }, (err, out) => {
-    if (err) return;
-    let best = null;
-    for (const line of String(out).split(/\r?\n/)) {
-      const [name = '', p = '', ws = '0'] = line.split('|'); const n = name.toLowerCase(); const mem = +ws || 0;
-      let game = KNOWN[n] || null;
-      if (!game && p && !SKIP_EXE.test(n)) { for (const re of GAME_DIRS) { const m = re.exec(p); if (m && !SKIP_DIR.test(m[1])) { game = pretty(m[1]); break; } } if (game && mem < 120e6) game = null; }
-      if (game && (!best || mem > best.mem)) best = { game, mem };
-    }
-    const g = best?.game || null;
+  if (process.platform !== 'win32' || !win || scanning) return; scanning = true;
+  listProcs((list) => {
+    scanning = false; lastProcs = list;
+    const g = pickGame(list);
     if (g !== lastGame) { lastGame = g; win?.webContents.send('game', g); }
   });
 }
+ipcMain.on('games:custom', (_e, map) => { customGames = {}; for (const [k, v] of Object.entries(map || {})) if (typeof v === 'string') customGames[String(k).toLowerCase()] = v.slice(0, 60); scanGames(); });
+// running apps with a window, for the "Add it!" list
+ipcMain.handle('games:running', () => new Promise((resolve) => listProcs((list) => {
+  const seen = new Set();
+  resolve(list.filter((p) => p.path && (p.title || p.full) && !/\\windows\\/i.test(p.path) && !/^(huddle|electron|explorer)$/i.test(p.exe))
+    .sort((a, b) => b.mem - a.mem).filter((p) => { const k = p.exe.toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; })
+    .slice(0, 40).map((p) => ({ exe: p.exe, name: appName(p), title: p.title.slice(0, 80) })));
+})));
 ipcMain.on('game:get', (e) => { e.returnValue = lastGame; });
-app.whenReady().then(() => { if (process.platform === 'win32') { setTimeout(scanGames, 5000); setInterval(scanGames, 20000); } });
+app.whenReady().then(() => { if (process.platform === 'win32') { setTimeout(scanGames, 4000); setInterval(scanGames, 15000); } });
 
 // Voice command: "Huddle, clip it" via Windows' built-in offline speech recognizer (System.Speech)
 let voiceProc = null;

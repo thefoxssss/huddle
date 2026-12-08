@@ -3,6 +3,7 @@
 //   appaudio.exe window <hwnd>    -> only the audio of the app that owns that window (and its child processes)
 //   appaudio.exe include <pid>    -> only the audio of that process tree
 //   appaudio.exe exclude <pid>    -> all PC audio EXCEPT that process tree (used to leave Huddle's own call audio out)
+//   appaudio.exe procs            -> list running apps (for game detection): pid|exe|path|memory|title|product|foreground|fullscreen
 // Output: raw PCM on stdout, 48000 Hz, 16-bit, stereo, interleaved. Status lines go to stderr.
 // Exits when stdin closes (the desktop app quit or stopped sharing).
 // Written for the C# 5 compiler that ships with .NET Framework 4 so it builds with csc.exe on any Windows.
@@ -10,6 +11,8 @@ using System;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
+using System.Diagnostics;
+using System.Text;
 
 namespace HuddleAppAudio
 {
@@ -78,6 +81,58 @@ namespace HuddleAppAudio
 
         [DllImport("user32.dll")]
         static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+        [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
+        [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
+        [DllImport("user32.dll", CharSet = CharSet.Auto)] static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO info);
+        [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+        [DllImport("kernel32.dll", SetLastError = true)] static extern bool CloseHandle(IntPtr h);
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr h, int flags, StringBuilder name, ref int size);
+        [StructLayout(LayoutKind.Sequential)] struct RECT { public int Left, Top, Right, Bottom; }
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)] struct MONITORINFO { public int cbSize; public RECT rcMonitor; public RECT rcWork; public uint dwFlags; }
+
+        static string Clean(string s) { if (s == null) return ""; return s.Replace("|", "/").Replace("\r", " ").Replace("\n", " ").Trim(); }
+        static string PathOf(int pid)
+        {
+            IntPtr h = OpenProcess(0x1000, false, (uint)pid); // PROCESS_QUERY_LIMITED_INFORMATION
+            if (h == IntPtr.Zero) return "";
+            try { StringBuilder sb = new StringBuilder(1024); int n = sb.Capacity; return QueryFullProcessImageName(h, 0, sb, ref n) ? sb.ToString() : ""; }
+            finally { CloseHandle(h); }
+        }
+        static int Procs()
+        {
+            uint fgPid = 0; bool full = false;
+            IntPtr fg = GetForegroundWindow();
+            if (fg != IntPtr.Zero)
+            {
+                GetWindowThreadProcessId(fg, out fgPid);
+                RECT r; MONITORINFO mi = new MONITORINFO(); mi.cbSize = Marshal.SizeOf(typeof(MONITORINFO));
+                IntPtr mon = MonitorFromWindow(fg, 2);
+                if (GetWindowRect(fg, out r) && mon != IntPtr.Zero && GetMonitorInfo(mon, ref mi))
+                    full = r.Left <= mi.rcMonitor.Left && r.Top <= mi.rcMonitor.Top && r.Right >= mi.rcMonitor.Right && r.Bottom >= mi.rcMonitor.Bottom;
+            }
+            StringBuilder outp = new StringBuilder();
+            foreach (Process p in Process.GetProcesses())
+            {
+                try
+                {
+                    string path = PathOf(p.Id); long ws = 0; string title = ""; string product = "";
+                    try { ws = p.WorkingSet64; } catch { }
+                    try { title = p.MainWindowTitle; } catch { }
+                    if (path.Length > 0 && (title.Length > 0 || ws > 80000000 || (uint)p.Id == fgPid))
+                    {
+                        try { FileVersionInfo fi = FileVersionInfo.GetVersionInfo(path); product = string.IsNullOrEmpty(fi.ProductName) ? (fi.FileDescription ?? "") : fi.ProductName; } catch { }
+                    }
+                    bool isFg = (uint)p.Id == fgPid;
+                    outp.Append(p.Id).Append('|').Append(Clean(p.ProcessName)).Append('|').Append(Clean(path)).Append('|').Append(ws).Append('|')
+                        .Append(Clean(title)).Append('|').Append(Clean(product)).Append('|').Append(isFg ? 1 : 0).Append('|').Append(isFg && full ? 1 : 0).Append('\n');
+                }
+                catch { }
+                finally { p.Dispose(); }
+            }
+            Stream o = Console.OpenStandardOutput(); byte[] b = Encoding.UTF8.GetBytes(outp.ToString()); o.Write(b, 0, b.Length); o.Flush();
+            return 0;
+        }
 
         static void Log(string s) { try { Console.Error.WriteLine(s); Console.Error.Flush(); } catch { } }
 
@@ -90,6 +145,7 @@ namespace HuddleAppAudio
 
         static int Run(string[] args)
         {
+            if (args.Length >= 1 && args[0] == "procs") return Procs();
             if (args.Length < 2) { Log("ERROR usage: appaudio window <hwnd> | include <pid> | exclude <pid>"); return 2; }
             string mode = args[0].ToLowerInvariant();
             uint pid;
