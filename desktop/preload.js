@@ -21,6 +21,7 @@ contextBridge.exposeInMainWorld('huddleDesktop', {
   setHotkeys: (map) => ipcRenderer.invoke('hotkeys:set', map),
   onGame: (fn) => { ipcRenderer.on('game', (_e, g) => fn(g || null)); fn(ipcRenderer.sendSync('game:get') || null); },
   startAppAudio: () => ipcRenderer.invoke('appaudio:start'),
+  onAppAudioSources: (fn) => ipcRenderer.on('appaudio:sources', (_e, x) => fn(x)),
   ctlStart: () => ipcRenderer.invoke('ctl:start'),
   ctlStop: () => ipcRenderer.send('ctl:stop'),
   ctlInput: (lines) => ipcRenderer.send('ctl:input', lines),

@@ -2,7 +2,10 @@
 // Captures sound for screen sharing using Windows' per-process loopback:
 //   appaudio.exe window <hwnd>    -> only the audio of the app that owns that window (and its child processes)
 //   appaudio.exe include <pid>    -> only the audio of that process tree
-//   appaudio.exe exclude <pid>    -> all PC audio EXCEPT that process tree (used to leave Huddle's own call audio out)
+//   appaudio.exe exclude <pid>    -> all PC audio EXCEPT that process tree (old way; leaks if an audio router re-plays Huddle)
+//   appaudio.exe mix <pid>        -> every app that's playing sound, each captured on its own and mixed, skipping that
+//                                    process tree and audio routers (Sonar, Voicemeeter, Wave Link, Nahimic, ...).
+//                                    Prints "SOURCES a,b" / "SKIPPED x,y" on stderr when the list changes.
 //   appaudio.exe procs            -> list running apps (for game detection): pid|exe|path|memory|title|product|foreground|fullscreen
 //   appaudio.exe input            -> "Pass the controller": reads input commands on stdin and plays them as keyboard/mouse
 //                                    (only while the sharer allows it; releases every held key when stdin closes)
@@ -15,6 +18,7 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using System.Diagnostics;
 using System.Text;
+using System.Collections.Generic;
 
 namespace HuddleAppAudio
 {
@@ -138,6 +142,49 @@ namespace HuddleAppAudio
 
         static void Log(string s) { try { Console.Error.WriteLine(s); Console.Error.Flush(); } catch { } }
 
+        // Opens a process-loopback capture client (mode 0 = that process tree only, 1 = everything except it).
+        public static IAudioClient OpenLoopback(uint pid, int loopbackMode, out IAudioCaptureClient capture, out AutoResetEvent ready, out string err)
+        {
+            capture = null; ready = null; err = null;
+            IntPtr acParams = Marshal.AllocHGlobal(12);
+            Marshal.WriteInt32(acParams, 0, 1); Marshal.WriteInt32(acParams, 4, unchecked((int)pid)); Marshal.WriteInt32(acParams, 8, loopbackMode);
+            int pvSize = IntPtr.Size == 8 ? 24 : 16;
+            IntPtr pv = Marshal.AllocHGlobal(pvSize);
+            for (int i = 0; i < pvSize; i++) Marshal.WriteByte(pv, i, 0);
+            Marshal.WriteInt16(pv, 0, 65); Marshal.WriteInt32(pv, 8, 12); Marshal.WriteIntPtr(pv, IntPtr.Size == 8 ? 16 : 12, acParams);
+            Completion done = new Completion(); IActivateAudioInterfaceAsyncOperation op;
+            int hr = ActivateAudioInterfaceAsync(VAD_PROCESS_LOOPBACK, typeof(IAudioClient).GUID, pv, done, out op);
+            if (hr < 0) { err = "activate 0x" + hr.ToString("X8"); return null; }
+            if (!done.Done.WaitOne(5000)) { err = "activate timeout"; return null; }
+            int activateHr; object obj; op.GetActivateResult(out activateHr, out obj);
+            if (activateHr < 0 || obj == null) { err = "activate result 0x" + activateHr.ToString("X8"); return null; }
+            IAudioClient client = (IAudioClient)obj;
+            IntPtr fmt = Marshal.AllocHGlobal(18);
+            Marshal.WriteInt16(fmt, 0, 1); Marshal.WriteInt16(fmt, 2, CHANNELS); Marshal.WriteInt32(fmt, 4, RATE); Marshal.WriteInt32(fmt, 8, RATE * BLOCK);
+            Marshal.WriteInt16(fmt, 12, BLOCK); Marshal.WriteInt16(fmt, 14, BITS); Marshal.WriteInt16(fmt, 16, 0);
+            hr = client.Initialize(0, AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, 200000, 0, fmt, IntPtr.Zero);
+            if (hr < 0) { err = "initialize 0x" + hr.ToString("X8"); return null; }
+            ready = new AutoResetEvent(false);
+            hr = client.SetEventHandle(ready.SafeWaitHandle.DangerousGetHandle());
+            if (hr < 0) { err = "event 0x" + hr.ToString("X8"); return null; }
+            object svc; hr = client.GetService(typeof(IAudioCaptureClient).GUID, out svc);
+            if (hr < 0 || svc == null) { err = "capture service 0x" + hr.ToString("X8"); return null; }
+            capture = (IAudioCaptureClient)svc;
+            hr = client.Start();
+            if (hr < 0) { err = "start 0x" + hr.ToString("X8"); return null; }
+            return client;
+        }
+        public const int MIX_RATE = RATE, MIX_BLOCK = BLOCK;
+        public const uint SILENT = AUDCLNT_BUFFERFLAGS_SILENT;
+        public static void Say(string s) { Log(s); }
+        public static string ExeOf(int pid) { string p = PathOf(pid); return p.Length == 0 ? "" : System.IO.Path.GetFileNameWithoutExtension(p); }
+        public static string NiceName(int pid)
+        {
+            string path = PathOf(pid); if (path.Length == 0) return "pid " + pid;
+            try { FileVersionInfo fi = FileVersionInfo.GetVersionInfo(path); string n = !string.IsNullOrEmpty(fi.FileDescription) ? fi.FileDescription : fi.ProductName; if (!string.IsNullOrEmpty(n)) return Clean(n).Replace(",", " "); } catch { }
+            return System.IO.Path.GetFileNameWithoutExtension(path).Replace(",", " ");
+        }
+
         [MTAThread]
         static int Main(string[] args)
         {
@@ -149,6 +196,7 @@ namespace HuddleAppAudio
         {
             if (args.Length >= 1 && args[0] == "procs") return Procs();
             if (args.Length >= 1 && args[0] == "input") return Remote.Run();
+            if (args.Length >= 2 && args[0] == "mix") return Mixer.Run(uint.Parse(args[1]));
             if (args.Length < 2) { Log("ERROR usage: appaudio window <hwnd> | include <pid> | exclude <pid>"); return 2; }
             string mode = args[0].ToLowerInvariant();
             uint pid;
@@ -334,5 +382,237 @@ namespace HuddleAppAudio
             return 0;
         }
         static void Log(string s) { try { Console.Error.WriteLine(s); Console.Error.Flush(); } catch { } }
+    }
+
+    // ---- audio sessions (which apps are playing sound, on every output device) ----
+    [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class MMDeviceEnumeratorCo { }
+    [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IMMDeviceEnumerator
+    {
+        [PreserveSig] int EnumAudioEndpoints(int dataFlow, int stateMask, out IMMDeviceCollection devices);
+        [PreserveSig] int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice device);
+    }
+    [ComImport, Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IMMDeviceCollection
+    {
+        [PreserveSig] int GetCount(out uint count);
+        [PreserveSig] int Item(uint index, out IMMDevice device);
+    }
+    [ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IMMDevice
+    {
+        [PreserveSig] int Activate([MarshalAs(UnmanagedType.LPStruct)] Guid iid, int clsCtx, IntPtr activationParams, [MarshalAs(UnmanagedType.IUnknown)] out object iface);
+    }
+    [ComImport, Guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IAudioSessionManager2
+    {
+        [PreserveSig] int GetAudioSessionControl(IntPtr guid, int flags, out IntPtr ctl);
+        [PreserveSig] int GetSimpleAudioVolume(IntPtr guid, int flags, out IntPtr vol);
+        [PreserveSig] int GetSessionEnumerator(out IAudioSessionEnumerator e);
+    }
+    [ComImport, Guid("E2F5BB11-0570-40CA-ACDD-3AA01277DEE8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IAudioSessionEnumerator
+    {
+        [PreserveSig] int GetCount(out int count);
+        [PreserveSig] int GetSession(int index, [MarshalAs(UnmanagedType.IUnknown)] out object session);
+    }
+    [ComImport, Guid("BFB7FF88-7239-4FC9-8FA2-07C950BE9C6D"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IAudioSessionControl2
+    {
+        [PreserveSig] int GetState(out int state);
+        [PreserveSig] int GetDisplayName(out IntPtr name);
+        [PreserveSig] int SetDisplayName([MarshalAs(UnmanagedType.LPWStr)] string v, IntPtr ctx);
+        [PreserveSig] int GetIconPath(out IntPtr path);
+        [PreserveSig] int SetIconPath([MarshalAs(UnmanagedType.LPWStr)] string v, IntPtr ctx);
+        [PreserveSig] int GetGroupingParam(out Guid g);
+        [PreserveSig] int SetGroupingParam(IntPtr g, IntPtr ctx);
+        [PreserveSig] int RegisterAudioSessionNotification(IntPtr n);
+        [PreserveSig] int UnregisterAudioSessionNotification(IntPtr n);
+        [PreserveSig] int GetSessionIdentifier(out IntPtr id);
+        [PreserveSig] int GetSessionInstanceIdentifier(out IntPtr id);
+        [PreserveSig] int GetProcessId(out uint pid);
+        [PreserveSig] int IsSystemSoundsSession();
+    }
+
+    static class Mixer
+    {
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct PROCESSENTRY32W { public uint dwSize, cntUsage, th32ProcessID; public IntPtr th32DefaultHeapID; public uint th32ModuleID, cntThreads, th32ParentProcessID; public int pcPriClassBase; public uint dwFlags; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string szExeFile; }
+        [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr CreateToolhelp32Snapshot(uint flags, uint pid);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool Process32FirstW(IntPtr h, ref PROCESSENTRY32W e);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool Process32NextW(IntPtr h, ref PROCESSENTRY32W e);
+        [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+        [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint ms);
+
+        // Apps that take other apps' sound (including Huddle's) and play it again: never capture these, or friends hear themselves.
+        static readonly string[] ROUTERS = { "huddle", "audiodg", "svchost", "steelseriessonar", "steelseriesgg", "steelseriesengine", "steelseriesprism", "sonar",
+            "voicemeeter", "voicemeeterpro", "voicemeeter8", "voicemeeter8x64", "voicemeeterpro_x64", "voicemeeter_x64", "vbvoicemeeter", "wavelink", "wave link", "elgatowavelink", "elgato wave link",
+            "nahimicsvc32", "nahimicsvc64", "nahimic3", "nahimicservice", "nahimic", "sonicstudio3", "sonicstudio", "a-volute.nh3", "rzsurroundvadstreamingservice", "razer synapse service", "razersynapse",
+            "thxaudio", "thx spatial audio", "fxsound", "boom3d", "audiorelay", "voicemod", "voicemoddesktop", "nvidia broadcast", "nvbroadcast", "rtxvoice", "krisp", "obs64", "obs32", "obs", "streamlabs obs",
+            "xsplit.core", "soundpad", "audiorouter", "audio router", "cheapaudio", "virtualaudiocable", "vbcable", "peace", "equalizerapo", "dolbyaccess", "discord" };
+        static bool IsRouter(string exe)
+        {
+            string e = (exe ?? "").ToLowerInvariant();
+            foreach (string r in ROUTERS) if (e == r) return true;
+            return e.StartsWith("voicemeeter") || e.StartsWith("nahimic") || e.Contains("sonar") || e.Contains("wavelink") || e.Contains("broadcast") && e.Contains("nvidia");
+        }
+
+        class Src
+        {
+            public uint Pid; public string Name; public IAudioClient Client; public IAudioCaptureClient Cap; public AutoResetEvent Ev;
+            public short[] Ring = new short[Program.MIX_RATE * 2]; // 1 s stereo
+            public int W, R, Have; public bool Primed, Dead; public readonly object Lk = new object();
+            public void Push(short[] d, int n)
+            {
+                lock (Lk)
+                {
+                    for (int i = 0; i < n; i++) { Ring[W] = d[i]; W = (W + 1) % Ring.Length; }
+                    Have = Math.Min(Ring.Length, Have + n);
+                    int cap = Program.MIX_RATE * 2 / 5; // keep latency under 200 ms
+                    if (Have > cap) { int drop = (Have - Program.MIX_RATE * 2 / 25) & ~1; R = (R + drop) % Ring.Length; Have -= drop; }
+                    W = (R + Have) % Ring.Length;
+                    if (Have >= 960 * 2) Primed = true;
+                }
+            }
+        }
+
+        static Dictionary<uint, uint> Parents()
+        {
+            Dictionary<uint, uint> m = new Dictionary<uint, uint>();
+            IntPtr h = CreateToolhelp32Snapshot(2, 0); if (h == IntPtr.Zero || h == new IntPtr(-1)) return m;
+            try { PROCESSENTRY32W e = new PROCESSENTRY32W(); e.dwSize = (uint)Marshal.SizeOf(typeof(PROCESSENTRY32W)); if (Process32FirstW(h, ref e)) do { m[e.th32ProcessID] = e.th32ParentProcessID; } while (Process32NextW(h, ref e)); }
+            finally { CloseHandle(h); }
+            return m;
+        }
+        static bool InTree(uint pid, uint root, Dictionary<uint, uint> parents)
+        {
+            for (int i = 0; i < 40 && pid != 0; i++) { if (pid == root) return true; uint pp; if (!parents.TryGetValue(pid, out pp) || pp == pid) return false; pid = pp; }
+            return false;
+        }
+        // pids with a running (active) sound session on any output device
+        static List<uint> PlayingPids()
+        {
+            List<uint> outp = new List<uint>();
+            try
+            {
+                IMMDeviceEnumerator en = (IMMDeviceEnumerator)new MMDeviceEnumeratorCo();
+                IMMDeviceCollection col; if (en.EnumAudioEndpoints(0 /* render */, 1 /* active */, out col) < 0 || col == null) return outp;
+                uint n; col.GetCount(out n);
+                for (uint i = 0; i < n; i++)
+                {
+                    IMMDevice dev; if (col.Item(i, out dev) < 0 || dev == null) continue;
+                    object o; if (dev.Activate(typeof(IAudioSessionManager2).GUID, 23, IntPtr.Zero, out o) < 0 || o == null) continue;
+                    IAudioSessionEnumerator se; if (((IAudioSessionManager2)o).GetSessionEnumerator(out se) < 0 || se == null) continue;
+                    int c; se.GetCount(out c);
+                    for (int k = 0; k < c; k++)
+                    {
+                        object so; if (se.GetSession(k, out so) < 0 || so == null) continue;
+                        IAudioSessionControl2 sc = so as IAudioSessionControl2; if (sc == null) continue;
+                        int st; uint pid;
+                        if (sc.GetState(out st) < 0 || st != 1) continue; // 1 = active
+                        if (sc.IsSystemSoundsSession() == 0) continue;     // S_OK = Windows' ding sounds
+                        if (sc.GetProcessId(out pid) < 0 || pid == 0) continue;
+                        if (!outp.Contains(pid)) outp.Add(pid);
+                    }
+                }
+            }
+            catch (Exception e) { Program.Say("WARN sessions " + e.Message); }
+            return outp;
+        }
+
+        static void Reader(Src s)
+        {
+            short[] tmp = new short[Program.MIX_RATE * 2];
+            try
+            {
+                while (!s.Dead)
+                {
+                    s.Ev.WaitOne(200);
+                    uint next;
+                    while (!s.Dead && s.Cap.GetNextPacketSize(out next) >= 0 && next > 0)
+                    {
+                        IntPtr data; uint frames, flags; ulong p1, p2;
+                        if (s.Cap.GetBuffer(out data, out frames, out flags, out p1, out p2) < 0) { s.Dead = true; break; }
+                        int n = (int)Math.Min(frames * 2, (uint)tmp.Length);
+                        if ((flags & Program.SILENT) != 0 || data == IntPtr.Zero) Array.Clear(tmp, 0, n); else Marshal.Copy(data, tmp, 0, n);
+                        s.Cap.ReleaseBuffer(frames);
+                        s.Push(tmp, n);
+                    }
+                }
+            }
+            catch { s.Dead = true; }
+            try { s.Client.Stop(); } catch { }
+        }
+
+        public static int Run(uint huddlePid)
+        {
+            try { timeBeginPeriod(1); } catch { }
+            Dictionary<uint, Src> srcs = new Dictionary<uint, Src>();
+            List<string> skipped = new List<string>();
+            bool running = true;
+            Thread watch = new Thread(delegate () { try { Stream sin = Console.OpenStandardInput(); byte[] b = new byte[64]; while (sin.Read(b, 0, b.Length) > 0) { } } catch { } running = false; });
+            watch.IsBackground = true; watch.Start();
+            // make sure the API works at all before saying READY
+            { IAudioCaptureClient c0; AutoResetEvent e0; string err0; IAudioClient t = Program.OpenLoopback(huddlePid, 0, out c0, out e0, out err0); if (t == null) { Program.Say("ERROR " + err0); return 4; } try { t.Stop(); } catch { } }
+            Program.Say("TARGET " + huddlePid + " mix");
+            Program.Say("READY " + Program.MIX_RATE + " 2");
+            string lastList = null;
+            Stream stdout = Console.OpenStandardOutput();
+            Stopwatch clock = Stopwatch.StartNew(); long sent = 0; long nextScan = 0;
+            byte[] outb = new byte[960 * 2]; int[] acc = new int[960];
+            while (running)
+            {
+                long ms = clock.ElapsedMilliseconds;
+                if (ms >= nextScan)
+                {
+                    nextScan = ms + 1500;
+                    Dictionary<uint, uint> parents = Parents(); skipped.Clear();
+                    List<uint> playing = PlayingPids();
+                    foreach (uint pid in playing)
+                    {
+                        if (srcs.ContainsKey(pid)) continue;
+                        string exe = Program.ExeOf((int)pid);
+                        // Capturing an app also captures everything it launched, so never take:
+                        //  - Huddle or anything inside it, an audio router, or an app that Huddle was launched from (Explorer, Steam...)
+                        bool bad = InTree(pid, huddlePid, parents) || IsRouter(exe) || InTree(huddlePid, pid, parents);
+                        //  - an app that launched another app we're taking (the game under Steam is enough; no double sound)
+                        if (!bad) foreach (uint o in playing) if (o != pid && InTree(o, pid, parents)) { bad = !InTree(o, huddlePid, parents) && !IsRouter(Program.ExeOf((int)o)) ? true : bad; }
+                        if (!bad) foreach (uint o in srcs.Keys) if (InTree(o, pid, parents) || InTree(pid, o, parents)) { bad = true; break; }
+                        if (bad) { if (InTree(pid, huddlePid, parents) || IsRouter(exe) || InTree(huddlePid, pid, parents)) { string nm = Program.NiceName((int)pid); if (!skipped.Contains(nm)) skipped.Add(nm); } continue; }
+                        IAudioCaptureClient cap; AutoResetEvent ev; string err;
+                        IAudioClient cl = Program.OpenLoopback(pid, 0, out cap, out ev, out err);
+                        if (cl == null) { Program.Say("WARN " + exe + " " + err); continue; }
+                        Src s = new Src(); s.Pid = pid; s.Name = Program.NiceName((int)pid); s.Client = cl; s.Cap = cap; s.Ev = ev;
+                        srcs[pid] = s; Thread t = new Thread(delegate () { Reader(s); }); t.IsBackground = true; t.Start();
+                    }
+                    List<uint> gone = new List<uint>();
+                    foreach (KeyValuePair<uint, Src> kv in srcs) { if (kv.Value.Dead || !parents.ContainsKey(kv.Key)) { kv.Value.Dead = true; gone.Add(kv.Key); } }
+                    foreach (uint g in gone) srcs.Remove(g);
+                    List<string> names = new List<string>(); foreach (Src s in srcs.Values) if (!names.Contains(s.Name)) names.Add(s.Name);
+                    string list = "SOURCES " + string.Join(",", names.ToArray()) + "|SKIPPED " + string.Join(",", skipped.ToArray());
+                    if (list != lastList) { lastList = list; Program.Say(list); }
+                }
+                // one 10 ms block (480 frames, stereo) per tick, on a steady clock
+                long due = clock.ElapsedMilliseconds / 10;
+                if (due - sent > 20) sent = due - 1; // fell far behind (PC asleep?): skip ahead
+                if (sent >= due) { Thread.Sleep(2); continue; }
+                Array.Clear(acc, 0, 960);
+                foreach (Src s in srcs.Values)
+                {
+                    lock (s.Lk)
+                    {
+                        if (!s.Primed) continue;
+                        int n = Math.Min(960, s.Have);
+                        for (int i = 0; i < n; i++) { acc[i] += s.Ring[s.R]; s.R = (s.R + 1) % s.Ring.Length; }
+                        s.Have -= n; if (s.Have == 0 && n < 960) s.Primed = false;
+                    }
+                }
+                for (int i = 0; i < 960; i++) { int v = acc[i]; if (v > 32767) v = 32767; else if (v < -32768) v = -32768; outb[i * 2] = (byte)(v & 0xFF); outb[i * 2 + 1] = (byte)((v >> 8) & 0xFF); }
+                try { stdout.Write(outb, 0, outb.Length); stdout.Flush(); } catch { running = false; }
+                sent++;
+            }
+            foreach (Src s in srcs.Values) s.Dead = true;
+            return 0;
+        }
     }
 }

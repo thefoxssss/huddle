@@ -79,9 +79,11 @@ function setupSession() {
       // (window share = only that app's sound, screen share = everything except Huddle). If the helper
       // can't start for any reason, fall back to classic system sound so the share always has audio.
       if (choice.audio && process.platform === 'win32' && shareAudioMode !== 'classic' && fs.existsSync(appAudioExe())) {
-        const plan = src.id.startsWith('window:') ? { mode: 'window', arg: String(src.id.split(':')[1] || '') } : { mode: 'exclude', arg: String(process.pid) };
-        let r = await startHelper(plan);
-        if (!r.ok) { await new Promise((ok) => setTimeout(ok, 300)); r = await startHelper(plan); } // one retry
+        // window share: just that app. Entire screen: every app playing sound, each taken on its own, never Huddle
+        // (or headset/mixer software that re-plays Huddle's audio). Old "everything except Huddle" only as a last resort.
+        const plans = src.id.startsWith('window:') ? [{ mode: 'window', arg: String(src.id.split(':')[1] || '') }] : [{ mode: 'mix', arg: String(process.pid) }, { mode: 'mix', arg: String(process.pid) }, { mode: 'exclude', arg: String(process.pid) }];
+        let r = { ok: false };
+        for (const plan of plans) { r = await startHelper(plan); if (r.ok) break; await new Promise((ok) => setTimeout(ok, 300)); }
         appAudioStatus = r;
         if (r.ok) return callback({ video: src });
         // Never fall back to plain system sound here: it includes the call itself, so friends would hear themselves.
@@ -307,7 +309,14 @@ function startHelper(plan) {
     appAudioProc = p; let settled = false, errText = '';
     const done = (r) => { if (!settled) { settled = true; if (!r.ok) { try { p.kill(); } catch {} if (appAudioProc === p) appAudioProc = null; } resolve(r); } };
     p.stdout.on('data', (chunk) => { if (appAudioProc === p) win?.webContents.send('appaudio:data', chunk); });
-    p.stderr.on('data', (d) => { const t = String(d); errText += t; if (/READY/.test(t)) done({ ok: true, mode: plan.mode }); if (/ERROR/.test(t)) done({ ok: false, reason: t.trim().split('\n').pop() }); });
+    p.stderr.on('data', (d) => {
+      const t = String(d); errText = (errText + t).slice(-4000);
+      for (const line of t.split(/\r?\n/)) {
+        const m = /^SOURCES (.*)\|SKIPPED (.*)$/.exec(line.trim());
+        if (m && appAudioProc === p) win?.webContents.send('appaudio:sources', { sources: m[1] ? m[1].split(',') : [], skipped: m[2] ? m[2].split(',') : [] });
+      }
+      if (/READY/.test(t)) done({ ok: true, mode: plan.mode }); if (/(^|\n)ERROR/.test(t)) done({ ok: false, reason: t.trim().split('\n').pop() });
+    });
     p.on('error', (e) => done({ ok: false, reason: e.message }));
     p.on('exit', (code) => { if (appAudioProc === p) { appAudioProc = null; win?.webContents.send('appaudio:ended'); } done({ ok: false, reason: (errText.trim().split('\n').pop() || 'exited ' + code) }); });
     setTimeout(() => done({ ok: false, reason: 'timeout' }), 7000);

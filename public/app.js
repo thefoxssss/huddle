@@ -2475,11 +2475,26 @@ async function appAudioTrack() {
     await AA.ready;
     AA.node = new AudioWorkletNode(AA.ctx, 'pcm-player', { numberOfInputs: 0, outputChannelCount: [2] });
     AA.dest = AA.ctx.createMediaStreamDestination(); AA.node.connect(AA.dest); AA.carry = null;
-    toast(r.mode === 'window' ? '🔊 Sharing that app’s sound only' : '🔊 Sharing your PC sound (without Huddle, so nobody hears themselves)', 3500);
+    AA.an = AA.ctx.createAnalyser(); AA.an.fftSize = 1024; AA.node.connect(AA.an); AA.mode = r.mode; AA.src = null;
+    toast(r.mode === 'window' ? '🔊 Sharing that app’s sound only' : r.mode === 'mix' ? '🔊 Sharing sound from your games & apps (never Huddle, so nobody hears themselves)' : '🔊 Sharing your PC sound (without Huddle)', 4000);
     return AA.dest.stream.getAudioTracks()[0];
   } catch (e) { console.warn('app audio', e); desk.stopAppAudio(); return null; }
 }
-function appAudioStop() { try { desk?.stopAppAudio?.(); } catch {} if (!AA.node) return; try { AA.node.disconnect(); } catch {} AA.dest?.stream.getTracks().forEach((t) => t.stop()); AA.node = null; AA.dest = null; AA.carry = null; }
+// what sound your stream carries: live meter + which apps (and what was left out)
+function shareSndHtml() {
+  if (!V.screenStream?.getAudioTracks().length) return `🔇 <em>No sound${prefs.shareAudio === false ? '' : ' (Windows couldn’t share it cleanly)'}</em>`;
+  if (!AA.an) return '🔊 <span class="lvl"><i></i></span><em>PC sound</em>';
+  const src = AA.src?.sources || [], sk = (AA.src?.skipped || []).filter((x) => !/^pid /.test(x));
+  const what = AA.mode === 'window' ? 'that window' : src.length ? src.slice(0, 4).join(', ') + (src.length > 4 ? ` +${src.length - 4}` : '') : 'nothing playing yet';
+  return `🔊 <span class="lvl"><i></i></span><em>${esc(what)}</em>${sk.length ? `<small title="${esc(sk.join(', '))}">left out: ${esc(sk.slice(0, 3).join(', '))}</small>` : ''}`;
+}
+desk?.onAppAudioSources?.((x) => { AA.src = x; document.querySelectorAll('.shareSnd').forEach((el) => { el.innerHTML = shareSndHtml(); }); });
+setInterval(() => {
+  if (!V.screen || !AA.an) return; const els = document.querySelectorAll('.shareSnd .lvl i'); if (!els.length) return;
+  const b = new Float32Array(AA.an.fftSize); AA.an.getFloatTimeDomainData(b); let pk = 0; for (const v of b) pk = Math.max(pk, Math.abs(v));
+  const pct = pk < 0.001 ? 0 : Math.max(4, Math.min(100, (20 * Math.log10(pk) + 50) * 2)); els.forEach((i) => { i.style.width = pct + '%'; });
+}, 80);
+function appAudioStop() { try { desk?.stopAppAudio?.(); } catch {} AA.src = null; AA.mode = null; if (!AA.node) return; try { AA.node.disconnect(); } catch {} AA.an = null; AA.dest?.stream.getTracks().forEach((t) => t.stop()); AA.node = null; AA.dest = null; AA.carry = null; }
 function shareAudioTip() {
   const t = document.createElement('div'); t.className = 'toast tipToast';
   t.innerHTML = `<b>🔇 Friends can see your screen but can't hear it.</b><br>To share sound: stop sharing, share again, pick the <b>Entire screen</b> tab (or a browser tab) and turn on <b>Share system audio</b>. Chrome can't send sound from a single app window.<div style="margin-top:8px;display:flex;gap:8px"><button class="btn sm" data-k="again">Share again</button><button class="btn ghost sm" data-k="ok">Got it</button></div>`;
@@ -2556,6 +2571,7 @@ function renderStage() {
       : t.stream ? `<div data-vid="${esc(t.k)}"></div>` : av(t.u)}
     ${t.screen && t.watch && t.stream ? (CTL.target === t.sid ? `<div class="ctlBtns"><button class="btn sm ${CTL.lock ? 'lit' : ''}" data-a="ctlLock" title="Lock your mouse to the game (for shooters). Esc unlocks.">🔒 ${CTL.lock ? 'Mouse locked' : 'Lock mouse'}</button><button class="btn sm danger" data-a="ctlEnd">Stop playing</button></div>` : CTL.asked === t.sid ? '<div class="ctlBtns"><span class="ctlWait">Waiting for them to allow…</span></div>' : `<div class="ctlBtns"><button class="btn sm" data-a="ctlAsk" data-sid="${esc(t.sid)}" title="Ask to play on their PC with your keyboard & mouse">🎮 Ask to play</button></div>`) : ''}
     ${t.screen && (t.watch || (t.self && t.stream)) ? `<button class="tileClose" data-a="${t.self ? 'hidePreview' : 'stopWatch'}" data-sid="${esc(t.sid || '')}" title="${t.self ? 'Hide my preview (still sharing)' : 'Stop watching'}">✕</button>` : ''}
+    ${t.self && t.screen ? `<div class="shareSnd" title="What your friends hear from your PC">${shareSndHtml()}</div>` : ''}
     <div class="lbl">${t.screen ? '🖥️ ' : ''}${esc(t.u.displayName)}${t.self ? ' (you)' : ''}${t.screen ? '\'s screen' : ''}${t.deaf ? I.headOff : t.muted ? I.micOff : ''}${t.self && t.screen && t.stream ? ` · 👀 ${t.viewers}` : ''}${t.net ? ` <span class="net ${t.net.cls}">${t.net.txt}</span>` : (t.screen && t.watch && !t.stream ? ' · loading…' : '')}</div></div>`).join('')
     + (V.focus && tiles.length > 1 ? '' : '');
   const live = new Set();
