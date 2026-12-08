@@ -555,7 +555,7 @@ hr.s{border:0;border-top:1px solid var(--line);margin:18px 0}
 .sbGrid{flex:1;min-height:0}
 .sbPop{display:flex;flex-direction:column;height:min(380px,60%)}
 @media(max-width:900px){#app{grid-template-columns:72px var(--sideW,220px) minmax(0,1fr)}}
-@media(max-width:640px){#app{grid-template-columns:64px minmax(0,1fr)}.grip{display:none}}
+@media(max-width:640px){#app{grid-template-columns:64px minmax(0,1fr)}.grip{display:none}#app>#side{position:fixed}#app>#members{display:none}}
 .sbGrid{align-content:start;grid-auto-rows:min-content}
 .sbVol{display:flex;align-items:center;gap:10px;padding:8px 12px;border-top:1px solid var(--line);color:var(--ink2);font-size:13px}
 .sbVol svg{width:18px;height:18px;flex:none}.sbVol input{flex:1;accent-color:var(--acc)}.sbVol b{min-width:42px;text-align:right}
