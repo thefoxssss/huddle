@@ -423,14 +423,21 @@ function burstAt(messageId, emoji) {
 // =====================================================================
 // Soundboard
 // =====================================================================
+// Every soundboard clip that's playing, so volume changes / deafen / hang up affect it right away
+const SB_PLAYING = new Set();
+const sbLevel = () => (V.deafened ? 0 : (prefs.sbVol ?? 0.6));
+function sbApply() { const v = sbLevel(); for (const x of SB_PLAYING) { if (x.g) x.g.gain.setTargetAtTime(v, x.g.context.currentTime, 0.03); else x.a.volume = Math.min(1, v); } }
+function stopSounds() { for (const x of SB_PLAYING) { try { x.a.pause(); x.a.removeAttribute('src'); x.a.load(); x.src?.disconnect(); x.g?.disconnect(); } catch {} } SB_PLAYING.clear(); $$('.sbToast').forEach((t) => t.remove()); }
 function playSound(url, label) {
-  if (V.deafened || !safeUrl(url)) return;
-  const vol = prefs.sbVol ?? 0.6; if (vol <= 0) return;
-  const a = new Audio(url);
+  if (!V.channelId || V.deafened || !safeUrl(url)) return;
+  const vol = sbLevel(); if (vol <= 0) return;
+  const a = new Audio(url); const x = { a };
   try { // route through a gain node so the soundboard can go up to 200%
-    const ctx = audioCtx(); const src = ctx.createMediaElementSource(a); const g = ctx.createGain(); g.gain.value = vol;
-    src.connect(g).connect(ctx.destination); a.onended = () => { try { src.disconnect(); g.disconnect(); } catch {} };
+    const ctx = audioCtx(); x.src = ctx.createMediaElementSource(a); x.g = ctx.createGain(); x.g.gain.value = vol;
+    x.src.connect(x.g).connect(ctx.destination);
   } catch { a.volume = Math.min(1, vol); }
+  SB_PLAYING.add(x);
+  a.onended = a.onerror = () => { SB_PLAYING.delete(x); try { x.src?.disconnect(); x.g?.disconnect(); } catch {} };
   if (prefs.spkId && a.setSinkId) a.setSinkId(prefs.spkId).catch(() => {});
   a.play().catch(() => {});
   if (label) { const t = document.createElement('div'); t.className = 'toast sbToast'; t.textContent = label; $('#toasts').append(t); setTimeout(() => t.remove(), 2500); }
@@ -443,9 +450,9 @@ function soundPop() {
   const sounds = g.sounds || [];
   p.innerHTML = `<div class="popHead"><b>Soundboard</b><input class="input" id="sbQ" placeholder="Search ${sounds.length} sound${sounds.length === 1 ? '' : 's'}…" autocomplete="off"><button class="btn ghost sm" data-a="soundUp">+ Add</button></div>
     <div class="sbGrid" id="sbGrid"></div>
-    <div class="sbVol" title="Only changes how loud the soundboard is for you">${I.vol}<input type="range" min="0" max="200" step="5" id="sbVolR" value="${Math.round((prefs.sbVol ?? 0.6) * 100)}"><b id="sbVolV">${Math.round((prefs.sbVol ?? 0.6) * 100)}%</b><button class="iconBtn" data-a="sbMute" title="Mute soundboard">${(prefs.sbVol ?? 0.6) > 0 ? '🔈' : '🔇'}</button></div>`;
+    <div class="sbVol" title="Only changes how loud the soundboard is for you">${I.vol}<input type="range" min="0" max="200" step="5" id="sbVolR" value="${Math.round((prefs.sbVol ?? 0.6) * 100)}"><b id="sbVolV">${Math.round((prefs.sbVol ?? 0.6) * 100)}%</b><button class="iconBtn" data-a="sbStop" title="Stop all sounds">⏹</button><button class="iconBtn" data-a="sbMute" title="Mute soundboard">${(prefs.sbVol ?? 0.6) > 0 ? '🔈' : '🔇'}</button></div>`;
   stage.append(p); sizePop(p);
-  $('#sbVolR').oninput = (e) => { prefs.sbVol = e.target.value / 100; $('#sbVolV').textContent = e.target.value + '%'; savePrefs(); };
+  $('#sbVolR').oninput = (e) => { prefs.sbVol = e.target.value / 100; $('#sbVolV').textContent = e.target.value + '%'; $('#sbPop [data-a=sbMute]').textContent = +e.target.value ? '🔈' : '🔇'; sbApply(); savePrefs(); };
   const draw = () => {
     const q = $('#sbQ').value.trim().toLowerCase();
     const list = sounds.filter((x) => !q || x.name.toLowerCase().includes(q) || (x.emoji || '').includes(q));
@@ -1710,7 +1717,7 @@ async function settingsModal(tab = settingsTab) {
     $('#sCam', w).onchange = (e) => { prefs.camId = e.target.value; savePrefs(); if (V.cam) { stopCam(); startCam(); } };
     $('#sNoise', w).onchange = (e) => { prefs.noise = e.target.checked; savePrefs(); if (V.channelId) restartMic(); };
     $('#sOut', w).oninput = (e) => { prefs.outVol = e.target.value / 100; $('#outV').textContent = e.target.value + '%'; applyVolumes(); savePrefs(); };
-    $('#sSb', w).oninput = (e) => { prefs.sbVol = e.target.value / 100; $('#sbV').textContent = e.target.value + '%'; savePrefs(); };
+    $('#sSb', w).oninput = (e) => { prefs.sbVol = e.target.value / 100; $('#sbV').textContent = e.target.value + '%'; sbApply(); savePrefs(); };
     $('#sShare', w).onchange = (e) => { prefs.shareQ = e.target.value; savePrefs(); toast('Applies next time you share'); };
     $('#sCamQ', w).onchange = (e) => { prefs.camQ = e.target.value; savePrefs(); if (V.cam) { stopCam(); startCam(); } };
     $('#sShareAudio', w).onchange = (e) => { prefs.shareAudio = e.target.checked; savePrefs(); };
@@ -1915,7 +1922,8 @@ const A = {
   vuserClick: (el, e) => { const uid = +el.dataset.uid; if (uid === S.me.id) return; volPop(uid, e.clientX, e.clientY); },
   volSet: (el) => { const uid = +el.dataset.uid, v = +el.dataset.v; setUserVol(uid, v); for (const r of $$(`[data-vol="${uid}"]`)) r.value = v; for (const b of $$(`[data-volv="${uid}"]`)) b.textContent = v + '%'; renderStage(); },
   replayFx: (el) => runEffect(el.dataset.k),
-  sbMute: (el) => { if ((prefs.sbVol ?? 0.6) > 0) { prefs.sbPrev = prefs.sbVol ?? 0.6; prefs.sbVol = 0; } else prefs.sbVol = prefs.sbPrev || 0.6; savePrefs(); const v = Math.round(prefs.sbVol * 100); $('#sbVolR').value = v; $('#sbVolV').textContent = v + '%'; el.textContent = v ? '🔈' : '🔇'; },
+  sbMute: (el) => { if ((prefs.sbVol ?? 0.6) > 0) { prefs.sbPrev = prefs.sbVol ?? 0.6; prefs.sbVol = 0; } else prefs.sbVol = prefs.sbPrev || 0.6; savePrefs(); const v = Math.round(prefs.sbVol * 100); $('#sbVolR').value = v; $('#sbVolV').textContent = v + '%'; el.textContent = v ? '🔈' : '🔇'; sbApply(); },
+  sbStop: () => stopSounds(),
   layoutReset: () => { delete LOOK.sideW; delete LOOK.memW; delete LOOK.callH; delete LOOK.pops; LOOK.zoom = 100; saveLook(); settingsModal('look'); },
   notifPick: (el) => { prefs.notifSound = el.dataset.k; savePrefs(); playNotifSound(el.dataset.k); $$('.soundPick .chip').forEach((x) => x.classList.toggle('on', x === el)); },
   gifMaker: () => openGifMaker(),
@@ -2028,6 +2036,7 @@ async function rejoinVoice() {
   pushState();
 }
 function leaveVoice(silent) {
+  stopSounds();
   if (!V.channelId) return;
   api('voice:leave');
   for (const sid of [...V.peers.keys()]) closePeer(sid);
@@ -2149,7 +2158,7 @@ function setMute(m) {
 function setDeaf(d) {
   V.deafened = d;
   V.mic?.getAudioTracks().forEach((t) => { t.enabled = micShouldBeOn(); });
-  applyVolumes(); tone(d ? [400, 300] : [300, 500], 0.07); if (V.channelId) pushState(); renderSide(); renderStage();
+  applyVolumes(); sbApply(); tone(d ? [400, 300] : [300, 500], 0.07); if (V.channelId) pushState(); renderSide(); renderStage();
 }
 let master = null;
 function audioCtx() {
