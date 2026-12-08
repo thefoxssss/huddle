@@ -173,14 +173,45 @@ function appName(p) {
   const t = (p.title || '').replace(/\*/g, '').replace(/\s+v?\d+(\.\d+)+.*$/i, '').replace(/\s+[-–|:].*$/, '').trim();
   return pretty(p.product && !GENERIC_PRODUCT.test(p.product) ? p.product : t || p.exe).slice(0, 60);
 }
+// Discord's public list of detectable games (tens of thousands of .exe names). Downloaded on the user's PC, cached, refreshed every 3 days.
+const GENERIC_EXE = /^(game|games|launcher|start|client|app|main|play|javaw|java|python|pythonw|node|run|bin|win64|x64|setup|unitycrashhandler64|ue4game-win64-shipping)$/;
+let GAME_DB = {};
+function buildDb(list) {
+  const db = {};
+  for (const a of list || []) for (const e of a.executables || []) {
+    if (e.os && e.os !== 'win32' || e.is_launcher) continue;
+    const full = String(e.name || '').toLowerCase().replace(/\\/g, '/').replace(/^>/, ''); if (!full) continue;
+    const base = full.split('/').pop().replace(/\.exe$/, ''); if (!base) continue;
+    const hasPath = full.includes('/'); if (!hasPath && GENERIC_EXE.test(base)) continue;
+    (db[base] ||= []).push(hasPath ? [String(a.name).slice(0, 60), full] : [String(a.name).slice(0, 60)]);
+  }
+  return db;
+}
+function dbMatch(exe, p) {
+  const c = GAME_DB[exe]; if (!c) return null;
+  const path = (p || '').toLowerCase().replace(/\\/g, '/');
+  for (const [name, suffix] of c) if (suffix ? path.endsWith('/' + suffix) || path.endsWith(suffix) : true) return name;
+  return null;
+}
+async function loadGameDb() {
+  const file = path.join(app.getPath('userData'), 'detectable.json');
+  try { GAME_DB = JSON.parse(fs.readFileSync(file, 'utf8')); } catch {}
+  let age = Infinity; try { age = Date.now() - fs.statSync(file).mtimeMs; } catch {}
+  if (age < 3 * 864e5 && Object.keys(GAME_DB).length) return;
+  try {
+    const r = await fetch('https://discord.com/api/v9/applications/detectable', { headers: { 'User-Agent': 'Huddle' } });
+    if (!r.ok) return; const db = buildDb(await r.json());
+    if (Object.keys(db).length > 1000) { GAME_DB = db; fs.writeFileSync(file, JSON.stringify(db)); scanGames(); }
+  } catch {}
+}
 function pickGame(list) {
   let best = null;
   for (const p of list) {
-    const n = p.exe.toLowerCase(); let game = customGames[n] || KNOWN[n] || null; let score = p.mem;
+    const n = p.exe.toLowerCase(); let game = customGames[n] || KNOWN[n] || dbMatch(n.replace(/\.exe$/, ''), p.path) || null; let score = p.mem; const listed = !!game;
     if (!game && p.path && !SKIP_EXE.test(n)) { for (const re of GAME_DIRS) { const m = re.exec(p.path); if (m && !SKIP_DIR.test(m[1])) { game = pretty(m[1]); break; } } if (game && p.mem < 120e6) game = null; }
     // anything running fullscreen in front (that isn't a browser/video player/etc.) is almost certainly a game
     if (!game && p.full && !NOT_GAMES.test(n) && !/\\windows\\/i.test(p.path)) { game = appName(p); score = 1e15; }
-    if (game && (customGames[n] || KNOWN[n])) score += 1e14;
+    if (listed) score += customGames[n] ? 1e16 : 1e14;
     if (game && (!best || score > best.score)) best = { game: game.slice(0, 60), score };
   }
   return best?.game || null;
@@ -219,7 +250,7 @@ ipcMain.handle('games:running', () => new Promise((resolve) => listProcs((list) 
     .slice(0, 40).map((p) => ({ exe: p.exe, name: appName(p), title: p.title.slice(0, 80) })));
 })));
 ipcMain.on('game:get', (e) => { e.returnValue = lastGame; });
-app.whenReady().then(() => { if (process.platform === 'win32') { setTimeout(scanGames, 4000); setInterval(scanGames, 15000); } });
+app.whenReady().then(() => { if (process.platform === 'win32') { loadGameDb(); setTimeout(scanGames, 4000); setInterval(scanGames, 15000); setInterval(loadGameDb, 6 * 36e5); } });
 
 // Voice command: "Huddle, clip it" via Windows' built-in offline speech recognizer (System.Speech)
 let voiceProc = null;
