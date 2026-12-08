@@ -74,6 +74,7 @@ function setupSession() {
       const choice = await new Promise((res) => { pickWaiters.set(reqId, res); win.webContents.send('screen:pick', { reqId, sources: list }); setTimeout(() => { if (pickWaiters.has(reqId)) { pickWaiters.delete(reqId); res(null); } }, 120000); });
       const src = choice && sources.find((s) => s.id === choice.id);
       if (!src) return callback({});
+      lastShare = { id: src.id, displayId: src.display_id };
       // Sound: "smart" mode uses the per-app helper so friends never hear their own voices back
       // (window share = only that app's sound, screen share = everything except Huddle). If the helper
       // can't start for any reason, fall back to classic system sound so the share always has audio.
@@ -144,7 +145,7 @@ const toAccel = (c) => String(c || '').split('+').map((k) => ({ Ctrl: 'CommandOr
 ipcMain.handle('hotkeys:set', (_e, map) => {
   binds = {}; held.clear();
   for (const [act, combo] of Object.entries(map || {})) binds[act] = parseCombo(combo);
-  globalShortcut.unregisterAll();
+  globalShortcut.unregisterAll(); ctlShortcut();
   startHook();
   if (hook && hookKeys) return { mode: 'global', ptt: true, mouse: true };
   for (const [act, combo] of Object.entries(map || {})) {
@@ -352,3 +353,31 @@ app.whenReady().then(() => {
 });
 app.on('before-quit', () => { quitting = true; });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
+
+// ---- Pass the controller: a friend watching your stream plays your game with their keyboard and mouse ----
+let lastShare = null, ctlProc = null;
+function ctlShortcut() { if (!ctlProc) return; try { globalShortcut.register('CommandOrControl+Shift+F12', () => { stopCtl(); win?.webContents.send('ctl:stopped', 'hotkey'); }); } catch {} }
+function stopCtl() { const p = ctlProc; ctlProc = null; try { globalShortcut.unregister('CommandOrControl+Shift+F12'); } catch {} if (p) { try { p.stdin.write('x\n'); p.stdin.end(); } catch {} setTimeout(() => { try { p.kill(); } catch {} }, 400); } }
+ipcMain.handle('ctl:start', () => {
+  if (process.platform !== 'win32') return { ok: false, reason: 'Windows only' };
+  if (!lastShare) return { ok: false, reason: 'not sharing' };
+  if (!fs.existsSync(appAudioExe())) return { ok: false, reason: 'helper missing' };
+  stopCtl();
+  const { spawn } = require('child_process');
+  let p; try { p = spawn(appAudioExe(), ['input'], { windowsHide: true }); } catch (e) { return { ok: false, reason: e.message }; }
+  ctlProc = p;
+  p.on('exit', () => { if (ctlProc === p) { ctlProc = null; win?.webContents.send('ctl:stopped', 'exit'); } });
+  p.on('error', () => {});
+  if (lastShare.id.startsWith('window:')) p.stdin.write(`win ${lastShare.id.split(':')[1]}\n`);
+  else {
+    const { screen } = require('electron');
+    const ds = screen.getAllDisplays(); const d = ds.find((x) => String(x.id) === String(lastShare.displayId)) || screen.getPrimaryDisplay();
+    const r = screen.dipToScreenRect ? screen.dipToScreenRect(null, d.bounds) : { x: d.bounds.x * d.scaleFactor, y: d.bounds.y * d.scaleFactor, width: d.bounds.width * d.scaleFactor, height: d.bounds.height * d.scaleFactor };
+    p.stdin.write(`area ${Math.round(r.x)} ${Math.round(r.y)} ${Math.round(r.width)} ${Math.round(r.height)}\n`);
+  }
+  ctlShortcut();
+  return { ok: true };
+});
+ipcMain.on('ctl:stop', () => stopCtl());
+ipcMain.on('ctl:input', (_e, lines) => { if (!ctlProc || typeof lines !== 'string' || lines.length > 4000) return; if (!/^[a-z0-9 .\-\n]*$/i.test(lines)) return; try { ctlProc.stdin.write(lines.endsWith('\n') ? lines : lines + '\n'); } catch {} });
+app.on('will-quit', () => stopCtl());

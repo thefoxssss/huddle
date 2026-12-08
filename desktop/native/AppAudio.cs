@@ -4,6 +4,8 @@
 //   appaudio.exe include <pid>    -> only the audio of that process tree
 //   appaudio.exe exclude <pid>    -> all PC audio EXCEPT that process tree (used to leave Huddle's own call audio out)
 //   appaudio.exe procs            -> list running apps (for game detection): pid|exe|path|memory|title|product|foreground|fullscreen
+//   appaudio.exe input            -> "Pass the controller": reads input commands on stdin and plays them as keyboard/mouse
+//                                    (only while the sharer allows it; releases every held key when stdin closes)
 // Output: raw PCM on stdout, 48000 Hz, 16-bit, stereo, interleaved. Status lines go to stderr.
 // Exits when stdin closes (the desktop app quit or stopped sharing).
 // Written for the C# 5 compiler that ships with .NET Framework 4 so it builds with csc.exe on any Windows.
@@ -146,6 +148,7 @@ namespace HuddleAppAudio
         static int Run(string[] args)
         {
             if (args.Length >= 1 && args[0] == "procs") return Procs();
+            if (args.Length >= 1 && args[0] == "input") return Remote.Run();
             if (args.Length < 2) { Log("ERROR usage: appaudio window <hwnd> | include <pid> | exclude <pid>"); return 2; }
             string mode = args[0].ToLowerInvariant();
             uint pid;
@@ -241,5 +244,95 @@ namespace HuddleAppAudio
             client.Stop();
             return 0;
         }
+    }
+
+    // ---- remote control: a friend watching your stream plays with your keyboard and mouse ----
+    static class Remote
+    {
+        [StructLayout(LayoutKind.Sequential)] struct MOUSEINPUT { public int dx, dy; public uint mouseData, dwFlags, time; public IntPtr extra; }
+        [StructLayout(LayoutKind.Sequential)] struct KEYBDINPUT { public ushort wVk, wScan; public uint dwFlags, time; public IntPtr extra; }
+        [StructLayout(LayoutKind.Explicit)] struct INPUT { [FieldOffset(0)] public uint type; [FieldOffset(8)] public MOUSEINPUT mi; [FieldOffset(8)] public KEYBDINPUT ki; }
+        [StructLayout(LayoutKind.Sequential)] struct RC { public int Left, Top, Right, Bottom; }
+        [DllImport("user32.dll", SetLastError = true)] static extern uint SendInput(uint n, INPUT[] inputs, int size);
+        [DllImport("user32.dll")] static extern int GetSystemMetrics(int i);
+        [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RC r);
+        [DllImport("user32.dll")] static extern bool IsWindow(IntPtr h);
+        [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+        [DllImport("user32.dll")] static extern IntPtr SetProcessDpiAwarenessContext(IntPtr v);
+        [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int attr, out RC r, int size);
+        const uint MOVE = 1, ABS = 0x8000, VDESK = 0x4000, WHEEL = 0x800, HWHEEL = 0x1000;
+        static readonly uint[] DOWN = { 2, 8, 0x20, 0x80, 0x80 }, UP = { 4, 0x10, 0x40, 0x100, 0x100 };
+        static readonly uint[] XDATA = { 0, 0, 0, 1, 2 };
+        static int L, T, W = 1, H = 1; static IntPtr win = IntPtr.Zero;
+        static readonly System.Collections.Generic.HashSet<int> heldKeys = new System.Collections.Generic.HashSet<int>();
+        static readonly bool[] heldBtn = new bool[5];
+
+        static void Send(INPUT i) { SendInput(1, new INPUT[] { i }, Marshal.SizeOf(typeof(INPUT))); }
+        static void Mouse(int dx, int dy, uint data, uint flags) { INPUT i = new INPUT(); i.type = 0; i.mi.dx = dx; i.mi.dy = dy; i.mi.mouseData = data; i.mi.dwFlags = flags; Send(i); }
+        static void Key(int sc, bool ext, bool down)
+        {
+            INPUT i = new INPUT(); i.type = 1; i.ki.wScan = (ushort)sc; i.ki.dwFlags = 8u | (ext ? 1u : 0u) | (down ? 0u : 2u); Send(i); // KEYEVENTF_SCANCODE (games want scancodes)
+            int k = ext ? sc | 0x10000 : sc; if (down) heldKeys.Add(k); else heldKeys.Remove(k);
+        }
+        static void Btn(int b, bool down) { if (b < 0 || b > 4) return; Mouse(0, 0, XDATA[b], down ? DOWN[b] : UP[b]); heldBtn[b] = down; }
+        static void ReleaseAll()
+        {
+            foreach (int k in new System.Collections.Generic.List<int>(heldKeys)) Key(k & 0xFFFF, (k & 0x10000) != 0, false);
+            for (int b = 0; b < 5; b++) if (heldBtn[b]) Btn(b, false);
+        }
+        static void Area()
+        {
+            if (win == IntPtr.Zero) return;
+            RC r; if (DwmGetWindowAttribute(win, 9, out r, 16) != 0 && !GetWindowRect(win, out r)) return; // DWMWA_EXTENDED_FRAME_BOUNDS
+            L = r.Left; T = r.Top; W = Math.Max(1, r.Right - r.Left); H = Math.Max(1, r.Bottom - r.Top);
+        }
+        static void MoveAbs(double fx, double fy)
+        {
+            Area();
+            fx = Math.Max(0, Math.Min(1, fx)); fy = Math.Max(0, Math.Min(1, fy));
+            int x = L + (int)Math.Round(fx * (W - 1)), y = T + (int)Math.Round(fy * (H - 1));
+            int vx = GetSystemMetrics(76), vy = GetSystemMetrics(77), vw = Math.Max(2, GetSystemMetrics(78)), vh = Math.Max(2, GetSystemMetrics(79));
+            Mouse((int)((x - vx) * 65535L / (vw - 1)), (int)((y - vy) * 65535L / (vh - 1)), 0, MOVE | ABS | VDESK);
+        }
+        static double D(string s) { return double.Parse(s, System.Globalization.CultureInfo.InvariantCulture); }
+
+        // commands, one per line:
+        //   area L T W H        the shared screen in real pixels        win HWND   the shared window (tracked as it moves)
+        //   a fx fy             move to a spot (0..1 across the share)    r dx dy    move by (for games with a locked mouse)
+        //   b n 1|0             mouse button n (0 left 1 right 2 middle 3 back 4 forward) down/up
+        //   w n / h n           wheel / sideways wheel                  k sc ext 1|0   key by scancode down/up
+        //   x                   let go of everything
+        public static int Run()
+        {
+            try { SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch { } // real pixels on every monitor
+            Log("READY input");
+            TextReader rd = Console.In; string line;
+            try
+            {
+                while ((line = rd.ReadLine()) != null)
+                {
+                    string[] a = line.Trim().Split(' ');
+                    try
+                    {
+                        switch (a[0])
+                        {
+                            case "area": win = IntPtr.Zero; L = int.Parse(a[1]); T = int.Parse(a[2]); W = Math.Max(1, int.Parse(a[3])); H = Math.Max(1, int.Parse(a[4])); break;
+                            case "win": win = new IntPtr(long.Parse(a[1])); if (!IsWindow(win)) win = IntPtr.Zero; else { Area(); SetForegroundWindow(win); } break;
+                            case "a": MoveAbs(D(a[1]), D(a[2])); break;
+                            case "r": Mouse((int)Math.Max(-500, Math.Min(500, D(a[1]))), (int)Math.Max(-500, Math.Min(500, D(a[2]))), 0, MOVE); break;
+                            case "b": Btn(int.Parse(a[1]), a[2] == "1"); break;
+                            case "w": Mouse(0, 0, unchecked((uint)Math.Max(-1200, Math.Min(1200, int.Parse(a[1])))), WHEEL); break;
+                            case "h": Mouse(0, 0, unchecked((uint)Math.Max(-1200, Math.Min(1200, int.Parse(a[1])))), HWHEEL); break;
+                            case "k": { int sc = int.Parse(a[1]); bool ext = a[2] == "1"; if (sc > 0 && sc < 0x80 && !(ext && sc >= 0x5B && sc <= 0x5D)) Key(sc, ext, a[3] == "1"); break; } // never the Windows/menu keys
+                            case "x": ReleaseAll(); break;
+                        }
+                    }
+                    catch { }
+                }
+            }
+            finally { ReleaseAll(); }
+            return 0;
+        }
+        static void Log(string s) { try { Console.Error.WriteLine(s); Console.Error.Flush(); } catch { } }
     }
 }

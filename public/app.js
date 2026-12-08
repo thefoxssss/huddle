@@ -2141,6 +2141,7 @@ function adoptPeer(sid, uid, vkey) {
   return createPeer(sid, uid, vkey);
 }
 function leaveVoice(silent) {
+  ctlEnd(true);
   V.vkey = null; stopSounds(); if (W.state) { W.state = null; renderWatch(); } if (GM2.game) { GM2.game = null; renderGame(); }
   if (!V.channelId) return;
   api('voice:leave');
@@ -2183,6 +2184,7 @@ function createPeer(sid, uid, vkey) {
     renderStage();
   };
   p.born = Date.now(); p.fails = 0; p.vkey = vkey || null;
+  try { p.dc = pc.createDataChannel('ctl', { negotiated: true, id: 3, ordered: true }); p.dc.onmessage = (e) => ctlData(p, e.data); } catch {}
   pc.onconnectionstatechange = () => {
     const st = pc.connectionState; clearTimeout(p.discT);
     if (st === 'disconnected') p.discT = setTimeout(() => { if (V.peers.get(sid) === p && pc.connectionState !== 'connected') { p.fails++; pc.restartIce?.(); } }, 2500);
@@ -2232,6 +2234,7 @@ function closePeer(sid) {
 }
 async function onSignal({ from, userId, vkey, data }) {
   if (!V.channelId) return;
+  if (data.ctl) return ctlSignal(from, userId, data);
   if ('watch' in data) { const pw = V.peers.get(from) || (vkey && [...V.peers.values()].find((x) => x.vkey === vkey)); if (pw) { pw.watching = !!data.watch; applyWatch(pw); } return; }
   if (data.reset) { const cur = V.peers.get(from) || (vkey && [...V.peers.values()].find((x) => x.vkey === vkey)); if (cur && Date.now() - (cur.resetAt || 0) < 3000) return; if (cur) closePeer(cur.sid); const np = createPeer(from, userId, vkey); np.resetAt = Date.now(); return; }
   const p = V.peers.get(from) || adoptPeer(from, userId, vkey);
@@ -2484,7 +2487,7 @@ function shareAudioTip() {
   const kill = setTimeout(() => t.remove(), 20000);
   t.onclick = async (e) => { const k = e.target.closest('button')?.dataset.k; if (!k) return; clearTimeout(kill); t.remove(); if (k === 'again') { stopScreen(); startScreen(); } };
 }
-function stopScreen() { appAudioStop(); setTimeout(shareFix, 1200); if (!V.screenStream) return; removeLocal(V.screenStream); V.screenStream = null; V.screen = false; if (V.focus === 'me:screen') V.focus = null; pushState(); renderSide(); renderStage(); }
+function stopScreen() { appAudioStop(); if (CTL.ctrlSid) ctlRevoke('share ended'); setTimeout(shareFix, 1200); if (!V.screenStream) return; removeLocal(V.screenStream); V.screenStream = null; V.screen = false; if (V.focus === 'me:screen') V.focus = null; pushState(); renderSide(); renderStage(); }
 
 // speaking meters
 function meter(uid, stream, sid = 'local') {
@@ -2551,6 +2554,7 @@ function renderStage() {
     ${t.screen && !t.self && !t.watch ? `<div class="streamCard">${av(t.u, { noDeco: true })}<b>${esc(t.u.displayName)} is streaming</b><button class="btn sm" data-a="watchStream" data-sid="${esc(t.sid)}">${I.screen} Watch stream</button></div>`
       : t.screen && t.self && !t.stream ? `<div class="streamCard">${I.screen}<b>You’re sharing your screen</b><span>${t.viewers ? `👀 ${t.viewers} watching` : 'Nobody’s watching yet'}</span><button class="btn ghost sm" data-a="showPreview">Show preview</button></div>`
       : t.stream ? `<div data-vid="${esc(t.k)}"></div>` : av(t.u)}
+    ${t.screen && t.watch && t.stream ? (CTL.target === t.sid ? `<div class="ctlBtns"><button class="btn sm ${CTL.lock ? 'lit' : ''}" data-a="ctlLock" title="Lock your mouse to the game (for shooters). Esc unlocks.">🔒 ${CTL.lock ? 'Mouse locked' : 'Lock mouse'}</button><button class="btn sm danger" data-a="ctlEnd">Stop playing</button></div>` : CTL.asked === t.sid ? '<div class="ctlBtns"><span class="ctlWait">Waiting for them to allow…</span></div>' : `<div class="ctlBtns"><button class="btn sm" data-a="ctlAsk" data-sid="${esc(t.sid)}" title="Ask to play on their PC with your keyboard & mouse">🎮 Ask to play</button></div>`) : ''}
     ${t.screen && (t.watch || (t.self && t.stream)) ? `<button class="tileClose" data-a="${t.self ? 'hidePreview' : 'stopWatch'}" data-sid="${esc(t.sid || '')}" title="${t.self ? 'Hide my preview (still sharing)' : 'Stop watching'}">✕</button>` : ''}
     <div class="lbl">${t.screen ? '🖥️ ' : ''}${esc(t.u.displayName)}${t.self ? ' (you)' : ''}${t.screen ? '\'s screen' : ''}${t.deaf ? I.headOff : t.muted ? I.micOff : ''}${t.self && t.screen && t.stream ? ` · 👀 ${t.viewers}` : ''}${t.net ? ` <span class="net ${t.net.cls}">${t.net.txt}</span>` : (t.screen && t.watch && !t.stream ? ' · loading…' : '')}</div></div>`).join('')
     + (V.focus && tiles.length > 1 ? '' : '');
@@ -3565,6 +3569,127 @@ Object.assign(A, {
     if (mine && !mod.GAMES.ck.legal(st, i).length && mod.GAMES.ck.allMoves(st, st.turn).some((m) => m.jump)) toast('You have to jump with another piece');
   },
 });
+
+// ---- Pass the controller: a friend watching your stream plays your game with their keyboard & mouse ----
+// The sharer has to allow it (desktop app on Windows), can stop it any time (button or Ctrl+Shift+F12), and it ends
+// automatically when the share stops. Input goes straight between PCs over the call's data channel.
+const CTL = { ctrlSid: null, ctrlUid: null, target: null, asked: null, lock: false, mx: 0, my: 0, abs: null, raf: 0, banner: null };
+const SC = { Escape: '1', Digit1: '2', Digit2: '3', Digit3: '4', Digit4: '5', Digit5: '6', Digit6: '7', Digit7: '8', Digit8: '9', Digit9: '10', Digit0: '11', Minus: '12', Equal: '13', Backspace: '14', Tab: '15',
+  KeyQ: '16', KeyW: '17', KeyE: '18', KeyR: '19', KeyT: '20', KeyY: '21', KeyU: '22', KeyI: '23', KeyO: '24', KeyP: '25', BracketLeft: '26', BracketRight: '27', Enter: '28', ControlLeft: '29',
+  KeyA: '30', KeyS: '31', KeyD: '32', KeyF: '33', KeyG: '34', KeyH: '35', KeyJ: '36', KeyK: '37', KeyL: '38', Semicolon: '39', Quote: '40', Backquote: '41', ShiftLeft: '42', Backslash: '43',
+  KeyZ: '44', KeyX: '45', KeyC: '46', KeyV: '47', KeyB: '48', KeyN: '49', KeyM: '50', Comma: '51', Period: '52', Slash: '53', ShiftRight: '54', NumpadMultiply: '55', AltLeft: '56', Space: '57', CapsLock: '58',
+  F1: '59', F2: '60', F3: '61', F4: '62', F5: '63', F6: '64', F7: '65', F8: '66', F9: '67', F10: '68', NumLock: '69', ScrollLock: '70', Numpad7: '71', Numpad8: '72', Numpad9: '73', NumpadSubtract: '74',
+  Numpad4: '75', Numpad5: '76', Numpad6: '77', NumpadAdd: '78', Numpad1: '79', Numpad2: '80', Numpad3: '81', Numpad0: '82', NumpadDecimal: '83', IntlBackslash: '86', F11: '87',
+  NumpadEnter: '28e', ControlRight: '29e', NumpadDivide: '53e', AltRight: '56e', Home: '71e', ArrowUp: '72e', PageUp: '73e', ArrowLeft: '75e', ArrowRight: '77e', End: '79e', ArrowDown: '80e', PageDown: '81e', Insert: '82e', Delete: '83e' };
+const ctlName = (uid) => user(uid)?.displayName || 'A friend';
+function ctlBanner(html) {
+  CTL.banner?.remove(); CTL.banner = null; if (!html) return;
+  const b = document.createElement('div'); b.className = 'ctlBanner'; b.innerHTML = html; document.body.append(b); CTL.banner = b;
+}
+// --- sharer side
+function ctlSignal(from, uid, d) {
+  if (d.ctl === 'req') {
+    if (!V.screen) return sig(from, { ctl: 'deny', why: 'They aren’t sharing anymore' });
+    if (!desk?.ctlStart) return sig(from, { ctl: 'deny', why: 'They need the Huddle desktop app on Windows for this' });
+    if (CTL.ctrlSid && CTL.ctrlSid !== from) return sig(from, { ctl: 'deny', why: `${ctlName(CTL.ctrlUid)} is already playing` });
+    sfx.ring?.();
+    const w = modal(`<h3>🎮 ${esc(ctlName(uid))} wants to play</h3><p class="sub">They’ll control your <b>keyboard and mouse</b> on what you’re sharing, like handing them the controller. You can take it back any time with <b>Stop</b> or <b>Ctrl+Shift+F12</b>.</p><div class="acts"><button class="btn ghost" id="ctlNo">No thanks</button><button class="btn" id="ctlYes">Let them play</button></div>`);
+    const no = () => { closeModal(); sig(from, { ctl: 'deny', why: 'They said no' }); };
+    $('#ctlNo', w).onclick = no;
+    $('#ctlYes', w).onclick = async () => {
+      closeModal();
+      if (!V.screen) return sig(from, { ctl: 'deny', why: 'They stopped sharing' });
+      const r = await desk.ctlStart().catch((e) => ({ ok: false, reason: e.message }));
+      if (!r?.ok) { toast('Couldn’t hand over control: ' + (r?.reason || 'unknown'), 5000); return sig(from, { ctl: 'deny', why: 'Their PC couldn’t start it (' + (r?.reason || 'error') + ')' }); }
+      CTL.ctrlSid = from; CTL.ctrlUid = uid; sig(from, { ctl: 'grant' });
+      ctlBanner(`<span>🎮 <b>${esc(ctlName(uid))}</b> is playing on your PC</span><button class="btn sm danger" data-a="ctlRevoke">Take it back</button><small>Ctrl+Shift+F12</small>`);
+      toast(`🎮 ${ctlName(uid)} has the controller`);
+    };
+    return;
+  }
+  if (d.ctl === 'stop' && from === CTL.ctrlSid) return ctlRevoke(null, true);
+  // --- viewer side
+  if (d.ctl === 'grant' && from === CTL.asked) { CTL.asked = null; CTL.target = from; V.focus = from + ':screen'; renderStage(); ctlBanner(`<span>🎮 You’re playing on <b>${esc(ctlName(uid))}</b>’s PC. Click their stream and play.</span><button class="btn sm danger" data-a="ctlEnd">Stop playing</button>`); toast('🎮 You have the controller!'); return; }
+  if (d.ctl === 'deny' && from === CTL.asked) { CTL.asked = null; renderStage(); toast('🎮 ' + (d.why || 'Not allowed'), 4500); return; }
+  if (d.ctl === 'revoke' && from === CTL.target) { ctlEnd(true); toast('🎮 ' + ctlName(uid) + ' took the controller back'); }
+}
+function ctlRevoke(why, quiet) {
+  if (!CTL.ctrlSid) return;
+  try { desk?.ctlStop?.(); } catch {}
+  if (!quiet) sig(CTL.ctrlSid, { ctl: 'revoke' });
+  CTL.ctrlSid = CTL.ctrlUid = null; ctlBanner(null);
+}
+desk?.onCtlStopped?.((why) => { if (CTL.ctrlSid) { const s = CTL.ctrlSid; CTL.ctrlSid = CTL.ctrlUid = null; ctlBanner(null); sig(s, { ctl: 'revoke' }); if (why === 'hotkey') toast('🎮 You took the controller back'); } });
+const CTL_LINE = /^(a -?\d+(\.\d+)? -?\d+(\.\d+)?|r -?\d+ -?\d+|b [0-4] [01]|[wh] -?\d+|k [A-Za-z0-9]+ [01]|x)$/;
+function ctlData(p, msg) {
+  if (!CTL.ctrlSid || p.sid !== CTL.ctrlSid || typeof msg !== 'string' || msg.length > 4000) return;
+  const out = [];
+  for (const line of msg.split('\n')) {
+    if (!CTL_LINE.test(line)) continue;
+    if (line[0] === 'k') { const [, code, d] = line.split(' '); const sc = SC[code]; if (!sc) continue; out.push(`k ${parseInt(sc)} ${sc.endsWith('e') ? 1 : 0} ${d}`); }
+    else out.push(line);
+  }
+  if (out.length) desk?.ctlInput?.(out.join('\n'));
+}
+setInterval(() => { // they left the call or stopped watching -> hand control back
+  if (!CTL.ctrlSid) return;
+  const p = V.peers.get(CTL.ctrlSid);
+  if (!V.screen || (!p && !participants().some((v) => v.socketId === CTL.ctrlSid)) || (p && p.watching === false && Date.now() - (p.upAt || 0) > 10000)) ctlRevoke('left');
+}, 2000);
+// --- viewer side: capture input on their stream
+function ctlSend(line) { const p = V.peers.get(CTL.target); if (p?.dc?.readyState === 'open') try { p.dc.send(line); } catch {} }
+const ctlVideo = () => CTL.target && videoEls.get(CTL.target + ':screen');
+function ctlPoint(v, e) {
+  const r = v.getBoundingClientRect(), vw = v.videoWidth || 16, vh = v.videoHeight || 9;
+  const s = Math.min(r.width / vw, r.height / vh), w = vw * s, h = vh * s, x0 = r.left + (r.width - w) / 2, y0 = r.top + (r.height - h) / 2;
+  return [(e.clientX - x0) / w, (e.clientY - y0) / h];
+}
+function ctlFlush() {
+  CTL.raf = 0; const lines = [];
+  if (CTL.mx || CTL.my) { lines.push(`r ${Math.round(CTL.mx)} ${Math.round(CTL.my)}`); CTL.mx = CTL.my = 0; }
+  if (CTL.abs) { lines.push(`a ${CTL.abs[0].toFixed(4)} ${CTL.abs[1].toFixed(4)}`); CTL.abs = null; }
+  if (lines.length) ctlSend(lines.join('\n'));
+}
+const ctlQueue = () => { if (!CTL.raf) CTL.raf = requestAnimationFrame(ctlFlush); };
+const onStream = (e) => { const v = ctlVideo(); return v && (e.target === v || document.pointerLockElement === v); };
+const typing = () => { const a = document.activeElement; return a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.isContentEditable); };
+const BTN = { 0: 0, 1: 2, 2: 1, 3: 3, 4: 4 };
+document.addEventListener('mousemove', (e) => {
+  if (!CTL.target) return; const v = ctlVideo(); if (!v) return;
+  if (document.pointerLockElement === v) { CTL.mx += e.movementX; CTL.my += e.movementY; ctlQueue(); }
+  else if (e.target === v) { const [x, y] = ctlPoint(v, e); if (x >= 0 && x <= 1 && y >= 0 && y <= 1) { CTL.abs = [x, y]; ctlQueue(); } }
+}, true);
+for (const [ev, d] of [['mousedown', 1], ['mouseup', 0]]) document.addEventListener(ev, (e) => {
+  if (!onStream(e)) return; e.preventDefault(); e.stopPropagation();
+  if (d && CTL.lock && document.pointerLockElement !== e.target) { e.target.requestPointerLock?.(); return; }
+  ctlFlush(); ctlSend(`b ${BTN[e.button] ?? 0} ${d}`);
+}, true);
+for (const ev of ['click', 'dblclick', 'contextmenu', 'auxclick']) document.addEventListener(ev, (e) => { if (onStream(e)) { e.preventDefault(); e.stopPropagation(); } }, true);
+document.addEventListener('wheel', (e) => {
+  if (!onStream(e)) return; e.preventDefault(); e.stopPropagation();
+  const k = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? 800 : 1.2;
+  if (e.deltaY) ctlSend(`w ${Math.round(-e.deltaY * k)}`); if (e.deltaX) ctlSend(`h ${Math.round(e.deltaX * k)}`);
+}, { capture: true, passive: false });
+for (const [ev, d] of [['keydown', 1], ['keyup', 0]]) document.addEventListener(ev, (e) => {
+  if (!CTL.target || typing() || !ctlVideo() || !SC[e.code]) return;
+  if (e.code === 'Escape' && document.pointerLockElement) return; // Esc unlocks the mouse
+  e.preventDefault(); e.stopPropagation(); ctlSend(`k ${e.code} ${d}`);
+}, true);
+window.addEventListener('blur', () => { if (CTL.target) ctlSend('x'); });
+document.addEventListener('pointerlockchange', () => { if (CTL.target && !document.pointerLockElement) ctlSend('x'); });
+function ctlEnd(quiet) {
+  const t = CTL.target; if (!t && !CTL.asked) return;
+  if (t) { ctlSend('x'); sig(t, { ctl: 'stop' }); }
+  if (document.pointerLockElement) document.exitPointerLock();
+  CTL.target = CTL.asked = null; CTL.lock = false; ctlBanner(null); if (!quiet) toast('🎮 You handed the controller back'); renderStage();
+}
+Object.assign(A, {
+  ctlAsk: (el) => { const sid = el.dataset.sid; CTL.asked = sid; sig(sid, { ctl: 'req' }); renderStage(); setTimeout(() => { if (CTL.asked === sid) { CTL.asked = null; renderStage(); toast('🎮 No answer'); } }, 30000); },
+  ctlEnd: () => ctlEnd(),
+  ctlRevoke: () => { ctlRevoke(); toast('🎮 You took the controller back'); },
+  ctlLock: () => { CTL.lock = !CTL.lock; renderStage(); if (CTL.lock) toast('🔒 Click the stream to lock your mouse. Esc unlocks.'); else if (document.pointerLockElement) document.exitPointerLock(); },
+});
+setInterval(() => { if (CTL.target && !participants().some((v) => v.socketId === CTL.target && v.screen)) { ctlEnd(true); toast('🎮 The stream ended'); } }, 2000);
 
 // boot
 if (token) start(); else showAuth();
