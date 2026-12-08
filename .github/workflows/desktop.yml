@@ -18,11 +18,14 @@ jobs:
         with:
           node-version: 22
       - run: npm install
+      - name: Stamp version
+        shell: bash
+        run: npm version "1.2.${{ github.run_number }}" --no-git-tag-version --allow-same-version
       - run: npm run dist
       - name: Publish release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="app-v1.0.${{ github.run_number }}"
-          gh release create "$TAG" "dist/Huddle-Setup.exe" "dist/Huddle-Windows.zip" --title "Huddle for Windows (build ${{ github.run_number }})" --notes "Huddle-Setup.exe = installer. Huddle-Windows.zip = no-install version (unzip, run Huddle.exe)." --latest
+          TAG="v1.2.${{ github.run_number }}"
+          gh release create "$TAG" "dist/Huddle-Setup.exe" "dist/Huddle-Setup.exe.blockmap" "dist/latest.yml" "dist/Huddle-Windows.zip" --title "Huddle for Windows (build ${{ github.run_number }})" --notes "Huddle-Setup.exe = installer. Huddle-Windows.zip = no-install version (unzip, run Huddle.exe)." --latest

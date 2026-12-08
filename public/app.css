@@ -596,3 +596,5 @@ hr.s{border:0;border-top:1px solid var(--line);margin:18px 0}
 .keyNote.ok{border-color:color-mix(in srgb,var(--acc) 50%,transparent);background:color-mix(in srgb,var(--acc) 10%,transparent)}
 .keyNote.warn{border-color:color-mix(in srgb,var(--warn) 50%,transparent);background:color-mix(in srgb,var(--warn) 10%,transparent)}
 .keyNote a{color:var(--acc);font-weight:700}
+.updBanner{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);z-index:75;display:flex;align-items:center;gap:12px;max-width:min(640px,calc(100vw - 24px));background:var(--bg3);border:1px solid color-mix(in srgb,var(--acc) 50%,var(--line));box-shadow:0 12px 40px #000a,0 0 0 4px color-mix(in srgb,var(--acc) 12%,transparent);border-radius:14px;padding:10px 10px 10px 16px;font-size:14px;animation:popIn .25s ease-out}
+.updBanner span{flex:1}

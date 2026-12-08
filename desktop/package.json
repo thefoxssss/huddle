@@ -45,6 +45,14 @@
     },
     "asarUnpack": [
       "node_modules/uiohook-napi/**"
+    ],
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "thefoxssss",
+        "repo": "huddle",
+        "releaseType": "release"
+      }
     ]
   },
   "devDependencies": {
@@ -52,6 +60,7 @@
     "electron-builder": "26.18.0"
   },
   "dependencies": {
-    "uiohook-napi": "1.5.5"
+    "uiohook-napi": "1.5.5",
+    "electron-updater": "6.8.11"
   }
 }

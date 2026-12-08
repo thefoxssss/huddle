@@ -153,8 +153,21 @@ function createTray() {
   tray.on('click', () => { win.isVisible() && win.isFocused() ? win.hide() : (win.show(), win.focus()); });
 }
 
+// Auto-update from GitHub releases: downloads quietly, installs when Huddle restarts
+function setupUpdates() {
+  let updater; try { ({ autoUpdater: updater } = require('electron-updater')); } catch { return; }
+  updater.autoDownload = true; updater.autoInstallOnAppQuit = true;
+  updater.on('update-downloaded', (info) => win?.webContents.send('update:ready', info?.version || ''));
+  updater.on('error', (e) => console.warn('update check failed', e?.message));
+  const check = () => updater.checkForUpdates().catch(() => {});
+  setTimeout(check, 8000); setInterval(check, 3 * 3600 * 1000);
+  ipcMain.on('update:install', () => { quitting = true; updater.quitAndInstall(true, true); });
+}
+ipcMain.on('app:version', (e) => { e.returnValue = app.getVersion(); });
+
 app.whenReady().then(() => {
   Menu.setApplicationMenu(null);
+  if (app.isPackaged) setupUpdates();
   setupSession();
   createWindow();
   createTray();

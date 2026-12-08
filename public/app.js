@@ -2231,6 +2231,20 @@ function keysTabHtml() {
     <div class="acts" style="justify-content:flex-start"><button class="btn ghost" data-a="keyReset">Reset to Discord defaults</button></div>`;
 }
 
+
+// Desktop app updates: nudge old versions, offer a one-click restart when a new one is downloaded
+function verLt(a, b) { const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < 3; i++) { if ((x[i] || 0) < (y[i] || 0)) return true; if ((x[i] || 0) > (y[i] || 0)) return false; } return false; }
+function updateBanner(html, key) {
+  if ($('#updBanner')) return;
+  const b = document.createElement('div'); b.id = 'updBanner'; b.className = 'updBanner'; b.innerHTML = html + '<button class="iconBtn" data-k="x" title="Later">✕</button>';
+  b.onclick = (e) => { const k = e.target.closest('[data-k]')?.dataset.k; if (k === 'x') { b.remove(); if (key) LS.set(key, Date.now()); } if (k === 'restart') desk?.installUpdate?.(); };
+  document.body.append(b);
+}
+if (desk && verLt(desk.version || '1.0.0', '1.2.0') && Date.now() - (LS.get('huddle_upd_nag', 0) || 0) > 864e5) {
+  setTimeout(() => updateBanner(`<span>⬆️ <b>New Huddle desktop app available.</b> Hotkeys now work while you're gaming (mute, deafen, push-to-talk, mouse buttons).</span><a class="btn sm" href="/download" target="_blank" rel="noopener">Download update</a>`, 'huddle_upd_nag'), 4000);
+}
+desk?.onUpdateReady?.((v) => updateBanner(`<span>✨ <b>Huddle ${esc(v)} is ready.</b> Restart to update (or it installs next time you quit).</span><button class="btn sm" data-k="restart">Restart now</button>`));
+
 window.addEventListener('beforeunload', () => { if (V.channelId) api('voice:leave'); });
 
 // boot

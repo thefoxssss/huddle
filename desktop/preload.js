@@ -8,7 +8,9 @@ ipcRenderer.on('screen:pick', async (_e, { reqId, sources }) => {
 });
 
 contextBridge.exposeInMainWorld('huddleDesktop', {
-  version: '1.2.0',
+  version: ipcRenderer.sendSync('app:version'),
+  onUpdateReady: (fn) => ipcRenderer.on('update:ready', (_e, v) => fn(String(v || ''))),
+  installUpdate: () => ipcRenderer.send('update:install'),
   onPickSource: (fn) => { picker = fn; },
   flash: () => ipcRenderer.send('flash'),
   setBadge: (n) => ipcRenderer.send('badge', Number(n) || 0),
