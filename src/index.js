@@ -274,15 +274,34 @@ export class Hub extends DurableObject {
   }
   // ---------- optional email (verification + password reset) ----------
   mailReady() { return this.env.MAIL_DEBUG === '1' || !!(this.env.BREVO_KEY && this.env.MAIL_FROM); }
-  async mail(to, subject, code, why) {
-    const text = `Your Huddle code is ${code}\n\n${why}\nIt expires in 15 minutes. If you didn't ask for this, you can ignore this email.`;
-    if (this.env.MAIL_DEBUG === '1') { this.lastMail = { to, code }; console.log('[mail]', to, code); return; }
+  async mail(to, subject, code, why, title = subject) {
+    const text = `Your Huddle code is ${code}\n\n${why.replace(/<[^>]+>/g, "")}\nIt expires in 15 minutes. If you didn't ask for this, you can ignore this email.`;
     if (!this.mailReady()) fail("Email isn't set up on this server yet");
     this.mailTimes = (this.mailTimes || []).filter((t) => t > now() - 86400000);
     if (this.mailTimes.length >= 250) fail('Too many emails sent today, try again tomorrow');
-    const html = `<div style="font-family:Arial,sans-serif;max-width:420px;margin:auto;padding:24px;background:#111;color:#eee;border-radius:14px"><h2 style="margin:0 0 8px;color:#ff4757">Huddle</h2><p>${why}</p><div style="font-size:34px;letter-spacing:8px;font-weight:bold;background:#000;padding:14px;border-radius:10px;text-align:center">${code}</div><p style="color:#999;font-size:13px">Expires in 15 minutes. If you didn't ask for this, ignore this email.</p></div>`;
+    const digits = code.split('').map((d) => `<td style="width:44px;height:56px;background:#0b0d12;border:1px solid #2a2f3d;border-radius:10px;font:700 30px/56px 'SF Mono',Menlo,Consolas,monospace;color:#ffffff;text-align:center">${d}</td><td style="width:8px"></td>`).join('');
+    const html = `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark light"><meta name="supported-color-schemes" content="dark light"></head>
+<body style="margin:0;padding:0;background:#0d0f14">
+<div style="display:none;max-height:0;overflow:hidden;opacity:0">Your Huddle code is ${code}. It expires in 15 minutes.</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#0d0f14;padding:32px 12px"><tr><td align="center">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:460px;background:#151821;border:1px solid #262b38;border-radius:20px;overflow:hidden;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif">
+<tr><td style="height:6px;background:linear-gradient(90deg,#3ddc97,#00b0f4,#9b59b6);background-color:#3ddc97"></td></tr>
+<tr><td style="padding:28px 32px 0">
+  <table role="presentation" cellpadding="0" cellspacing="0"><tr>
+    <td style="width:40px;height:40px;background:#3ddc97;border-radius:12px;text-align:center;vertical-align:middle;font:900 22px/40px Arial,sans-serif;color:#062014">💬</td>
+    <td style="padding-left:12px;font-size:22px;font-weight:800;color:#ffffff;letter-spacing:-.3px">Huddle</td>
+  </tr></table>
+</td></tr>
+<tr><td style="padding:24px 32px 6px;font-size:20px;font-weight:800;color:#ffffff">${title}</td></tr>
+<tr><td style="padding:0 32px 22px;font-size:15px;line-height:1.55;color:#a9afc0">${why}</td></tr>
+<tr><td align="center" style="padding:0 24px 10px"><table role="presentation" cellpadding="0" cellspacing="0"><tr>${digits}</tr></table></td></tr>
+<tr><td align="center" style="padding:6px 32px 26px;font-size:13px;color:#6f768a">Expires in <b style="color:#a9afc0">15 minutes</b> · only works once</td></tr>
+<tr><td style="padding:18px 32px 26px;border-top:1px solid #262b38;font-size:12.5px;line-height:1.55;color:#6f768a">Didn’t ask for this? You can safely ignore this email. Nobody can get into your account without this code.<br><br>Sent by your friends’ Huddle server · never share this code with anyone.</td></tr>
+</table>
+</td></tr></table></body></html>`;
+    if (this.env.MAIL_DEBUG === '1') { this.lastMail = { to, code, html }; console.log('[mail]', to, code); return; }
     const r = await fetch('https://api.brevo.com/v3/smtp/email', { method: 'POST', headers: { 'api-key': this.env.BREVO_KEY, 'content-type': 'application/json', accept: 'application/json' },
-      body: JSON.stringify({ sender: { name: 'Huddle', email: this.env.MAIL_FROM }, to: [{ email: to }], subject, textContent: text, htmlContent: html }) });
+      body: JSON.stringify({ sender: { name: 'Huddle', email: this.env.MAIL_FROM }, to: [{ email: to }], subject: `${code} is your Huddle code`, textContent: text, htmlContent: html, tags: ['huddle-code'] }) });
     if (!r.ok) { console.error('mail failed', r.status, await r.text()); fail("Couldn't send the email right now, try again in a bit"); }
     this.mailTimes.push(now());
   }
@@ -309,7 +328,7 @@ export class Hub extends DurableObject {
     if (!this.mailReady()) fail("Password reset by email isn't set up on this server yet");
     const u = this.findForReset(b.who);
     if (u && u.email && u.email_verified) {
-      try { await this.sendCode(u.id, 'reset', u.email, 'Reset your Huddle password', `Someone asked to reset the password for @${u.username}. Here's your code:`); }
+      try { await this.sendCode(u.id, 'reset', u.email, 'Reset your password', `Someone (hopefully you) asked to reset the password for <b style="color:#ffffff">@${u.username}</b>. Enter this code in Huddle to pick a new one.`); }
       catch (e) { if (!/Wait a minute/.test(e.message)) throw e; }
     }
     return { ok: true };
@@ -691,7 +710,7 @@ export class Hub extends DurableObject {
         const email = clean(d.email, 254).trim().toLowerCase();
         if (!EMAIL_RE.test(email)) fail("That doesn't look like an email address");
         if (this.one('SELECT 1 AS x FROM users WHERE email=? AND email_verified=1 AND id<>?', email, me)) fail('Another account already uses that email');
-        await this.sendCode(me, 'verify', email, 'Verify your email for Huddle', 'Enter this code in Huddle to add this email to your account:');
+        await this.sendCode(me, 'verify', email, 'Confirm your email', 'Type this code into Huddle to add this email to your account. Then you can reset your password if you ever forget it.');
         return { sent: true };
       }
       case 'email:verify': {
