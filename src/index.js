@@ -219,6 +219,18 @@ export class Hub extends DurableObject {
       if (p === '/api/_mail' && this.env.MAIL_DEBUG === '1') return json(this.lastMail || null);
       if (p === '/api/upload' && req.method === 'POST') return this.upload(req);
       if (p === '/api/gifs/search') return this.gifSearch(req, url);
+      // "Save GIF": fetch a GIF/image/video for a signed-in user so the browser can save it (many GIF hosts block direct downloads)
+      if (p === '/api/save') {
+        if (!this.authed(req)) return json({ error: 'Not signed in' }, 401);
+        let u; try { u = new URL(url.searchParams.get('url') || ''); } catch { return json({ error: 'Bad link' }, 400); }
+        if (!/^https?:$/.test(u.protocol)) return json({ error: 'Bad link' }, 400);
+        const r = await fetch(u.toString(), { headers: { 'User-Agent': 'Mozilla/5.0 (Huddle)', Accept: 'image/*,video/*' }, redirect: 'follow' }).catch(() => null);
+        if (!r || !r.ok) return json({ error: 'Could not get that file' }, 502);
+        const type = (r.headers.get('content-type') || '').split(';')[0].trim();
+        if (!/^(image|video)\//.test(type) || type === 'image/svg+xml') return json({ error: 'Not an image or video' }, 415);
+        if (+(r.headers.get('content-length') || 0) > 40 * 1024 * 1024) return json({ error: 'Too big' }, 413);
+        return new Response(r.body, { headers: { 'Content-Type': type, 'Cache-Control': 'private, max-age=3600', 'X-Content-Type-Options': 'nosniff' } });
+      }
       if (p === '/api/unfurl') { if (!this.authed(req)) return json({ error: 'Not signed in' }, 401); return json(await this.unfurl(url.searchParams.get('url') || '')); }
       if (p === '/api/ice') {
         if (!this.userFromToken((req.headers.get('Authorization') || '').replace(/^Bearer /, ''))) return json({ error: 'Not signed in' }, 401);

@@ -56,7 +56,7 @@ const call = async (ev, data) => { const r = await api(ev, data); if (r.error) t
 // ---------------- toasts & sounds ----------------
 function toast(text, ms = 3500) {
   const t = document.createElement('div'); t.className = 'toast'; t.textContent = text;
-  $('#toasts').append(t); setTimeout(() => t.remove(), ms);
+  $('#toasts').append(t); setTimeout(() => t.remove(), ms); return t;
 }
 let actx = null;
 function tone(freqs, dur = 0.12, gap = 0.02, vol = 0.08) {
@@ -3722,6 +3722,52 @@ setInterval(async () => {
   if (!BUILD.pending) { const t = await buildTag(); if (t && t !== BUILD.tag) BUILD.pending = true; }
   if (BUILD.pending && safeToReload()) location.reload();
 }, 60000);
+
+// ---- right-click a GIF / image / sticker / video -> save it to your computer, favorite it, copy the link
+const EXT = { 'image/gif': 'gif', 'image/webp': 'webp', 'image/png': 'png', 'image/jpeg': 'jpg', 'image/avif': 'avif', 'video/mp4': 'mp4', 'video/webm': 'webm', 'video/quicktime': 'mov' };
+function mediaAt(target) {
+  const tile = target.closest('.gifPop .g, #gifPop .g, .g[data-a="sendGif"]');
+  if (tile?.dataset.url) return { url: tile.dataset.url, kind: 'gif' };
+  let el = target.closest('#msgs .att img, #msgs .att video, #msgs .stkMsg img, #msgs .unf img, #lightbox img, .gcTile video');
+  if (!el) { const box = target.closest('#msgs .att, #msgs .stkMsg, #msgs .unf.bare'); el = box && !target.closest('audio') ? box.querySelector('img, video') : null; } // right-click on the Save/Caption buttons over a GIF
+  if (!el) return null;
+  const url = el.dataset.src || el.currentSrc || el.getAttribute('src'); if (!url || url.startsWith('blob:') || url.startsWith('data:')) return null;
+  const kind = el.tagName === 'VIDEO' ? 'video' : /\.gif(\?|$)|giphy|klipy|tenor/i.test(url) || el.closest('.stkMsg') ? 'gif' : 'image';
+  return { url, kind, name: el.getAttribute('alt') || '' };
+}
+async function saveMedia(m) {
+  const t = toast('💾 Saving…', 20000);
+  try {
+    const abs = new URL(m.url, location.href).href; let blob = null;
+    try { const r = await fetch(abs, abs.startsWith(location.origin) ? {} : { mode: 'cors', credentials: 'omit' }); if (r.ok) blob = await r.blob(); } catch {}
+    if (!blob || !/^(image|video)\//.test(blob.type)) {
+      const r = await fetch('/api/save?url=' + encodeURIComponent(abs), { headers: { Authorization: 'Bearer ' + token } });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'Couldn’t download it');
+      blob = await r.blob();
+    }
+    const ext = EXT[blob.type] || (blob.type.split('/')[1] || 'gif').replace(/[^a-z0-9]/g, '');
+    let base = (m.name && m.name !== 'gif' ? m.name : decodeURIComponent(new URL(abs).pathname.split('/').pop() || '')).replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[^\w\- ]+/g, ' ').trim().slice(0, 60);
+    if (!base || base.length < 3 || /^[a-f0-9]{16,}$/i.test(base)) base = 'huddle-' + (m.kind === 'video' ? 'clip' : m.kind) + '-' + new Date().toISOString().slice(0, 10);
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `${base}.${ext}`; document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    t?.remove?.(); toast(`💾 Saved ${a.download}`);
+  } catch (e) { t?.remove?.(); toast('Couldn’t save that: ' + e.message, 4000); }
+}
+document.addEventListener('contextmenu', (e) => {
+  if (!S || isPhone()) return; const m = mediaAt(e.target); if (!m) return;
+  e.preventDefault(); e.stopPropagation(); $('.ctx')?.remove();
+  const word = m.kind === 'video' ? 'video' : m.kind === 'gif' ? 'GIF' : 'image';
+  const fav = m.kind !== 'video', saved = S.gifs.some((g) => g.url === m.url);
+  const el = ctxMenu(e.clientX, e.clientY, `<button data-k="save">💾 Save ${word} to your computer</button>${fav ? `<button data-k="fav">${saved ? '★ Remove from favorites' : '☆ Add to GIF favorites'}</button>` : ''}<button data-k="copy">🔗 Copy link</button><button data-k="open">↗ Open in browser</button>`);
+  el.onclick = (ev) => {
+    const k = ev.target.closest('[data-k]')?.dataset.k; if (!k) return; el.remove();
+    const abs = new URL(m.url, location.href).href;
+    if (k === 'save') saveMedia(m);
+    else if (k === 'fav') A.saveGif?.({ dataset: { url: m.url }, closest: () => null }, { stopPropagation() {} });
+    else if (k === 'copy') navigator.clipboard.writeText(abs).then(() => toast('🔗 Link copied'), () => toast('Couldn’t copy'));
+    else if (k === 'open') window.open(abs, '_blank', 'noopener');
+  };
+}, true);
 
 // boot
 if (token) start(); else showAuth();
